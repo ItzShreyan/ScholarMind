@@ -58,7 +58,10 @@ export function getAuthErrorMessage(error: unknown, operation: AuthOperation) {
       : "Your session has expired. Please sign in again.";
   }
   if (details.includes("email not confirmed") || details.includes("email_not_confirmed")) {
-    return "Confirm your email from the verification message, then sign in.";
+    // Conditional phrasing on purpose. The provider only raises this for an
+    // address that really does have an account, so stating it outright would
+    // turn the sign-in form into an account-existence oracle.
+    return "If this account still needs confirming, open the verification email and follow the link, then sign in.";
   }
   if (
     details.includes("invalid login credentials") ||
@@ -73,7 +76,9 @@ export function getAuthErrorMessage(error: unknown, operation: AuthOperation) {
     details.includes("user_already_exists") ||
     details.includes("email_exists")
   ) {
-    return "An account already exists for this email. Sign in instead.";
+    // Same rule: never assert that an address is registered. The conditional
+    // version still gets a real student to the right next step.
+    return "That address may already be registered. Try signing in, or use a different email address.";
   }
   if (details.includes("password") && (details.includes("weak") || details.includes("least") || details.includes("short"))) {
     return "Choose a stronger password with at least 8 characters, upper- and lower-case letters, and a number.";

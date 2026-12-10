@@ -1,21 +1,71 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="ScholarMind">
+  <title>ScholarMind</title>
   <defs>
-    <radialGradient id="g" cx="38%" cy="30%" r="78%">
-      <stop offset="0%" stop-color="#fff4b8"/>
-      <stop offset="38%" stop-color="#69e8ee"/>
-      <stop offset="72%" stop-color="#ff8f70"/>
-      <stop offset="100%" stop-color="#182136"/>
-    </radialGradient>
-    <linearGradient id="ring" x1="16" x2="112" y1="94" y2="34">
-      <stop stop-color="#ffb169"/>
-      <stop offset="0.5" stop-color="#6be9f0"/>
-      <stop offset="1" stop-color="#fb7c6f"/>
+    <linearGradient id="smi-plate" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0%" stop-color="#16222C" />
+      <stop offset="100%" stop-color="#080D12" />
     </linearGradient>
+
+    <clipPath id="smi-inner-clip">
+      <circle cx="320" cy="320" r="222" />
+    </clipPath>
+
+    <mask id="smi-ring-mask">
+      <rect width="640" height="640" fill="white" />
+      <rect x="318.2" y="79" width="3.6" height="12" fill="black" />
+      <rect x="318.2" y="549" width="3.6" height="12" fill="black" />
+      <rect x="79" y="318.2" width="12" height="3.6" fill="black" />
+      <rect x="549" y="318.2" width="12" height="3.6" fill="black" />
+      <g transform="rotate(-45 320 320)">
+        <path d="M 320 233.5 A 355 86.5 0 1 0 320 406.5" stroke="black" stroke-width="46" fill="none" />
+      </g>
+      <circle cx="475.5" cy="161.5" r="56" fill="black" />
+    </mask>
+
+    <mask id="smi-orbit-mask">
+      <rect width="640" height="640" fill="white" />
+      <path d="M 155 155 A 232.3 232.3 0 0 1 485 485" stroke="black" stroke-width="50" fill="none" />
+      <circle cx="475.5" cy="161.5" r="63" fill="black" />
+      <circle cx="62" cy="498" r="24" fill="black" />
+    </mask>
+
+    <mask id="smi-constellation-mask">
+      <rect width="640" height="640" fill="white" />
+      <g transform="rotate(-45 320 320)">
+        <ellipse cx="320" cy="320" rx="355" ry="86.5" stroke="black" stroke-width="34" fill="none" />
+      </g>
+      <circle cx="475.5" cy="161.5" r="62" fill="black" />
+    </mask>
   </defs>
-  <rect width="128" height="128" rx="32" fill="#0d1324"/>
-  <circle cx="64" cy="64" r="47" fill="url(#g)"/>
-  <path d="M35 69c-7-22 8-43 29-43 21 0 36 21 29 43-2 7-8 10-14 8-5 9-22 12-30 1-6 2-12-2-14-9Z" fill="#13213a" opacity=".82"/>
-  <path d="M43 60c3-13 14-21 27-19m-24 36c8 10 28 8 35-3M52 48c6 1 10 5 12 10m11-10c-6 3-9 8-8 15m-19 3c8-4 19-3 28 3" fill="none" stroke="#eefdff" stroke-linecap="round" stroke-width="5"/>
-  <path d="M18 82c24 29 72 33 94-12" fill="none" stroke="url(#ring)" stroke-linecap="round" stroke-width="7" opacity=".95"/>
-  <circle cx="103" cy="70" r="8" fill="#fff6b7"/>
+
+  <rect width="128" height="128" rx="30" fill="url(#smi-plate)" />
+  <rect x="0.6" y="0.6" width="126.8" height="126.8" rx="29.4" fill="none" stroke="#E9CE9A" stroke-opacity="0.16" stroke-width="1.2" />
+
+  <g transform="translate(64 64) scale(0.1688) translate(-320 -320)">
+    <g clip-path="url(#smi-inner-clip)" mask="url(#smi-constellation-mask)">
+      <circle cx="468.2" cy="182.9" r="324" stroke="#F3F1E4" stroke-width="3.2" />
+      <circle cx="159.4" cy="355" r="301.3" stroke="#F3F1E4" stroke-width="3.2" />
+      <circle cx="157" cy="273" r="9.6" fill="#F3F1E4" />
+      <circle cx="249" cy="409" r="9.8" fill="#F3F1E4" />
+      <circle cx="410" cy="489" r="9.8" fill="#F3F1E4" />
+      <circle cx="421" cy="241" r="9.8" fill="#F3F1E4" />
+    </g>
+
+    <circle cx="320" cy="320" r="232.3" stroke="#F3F1E4" stroke-width="27.3" mask="url(#smi-ring-mask)" />
+    <g stroke="#F3F1E4" stroke-width="3.2">
+      <line x1="320" y1="101" x2="320" y2="119" />
+      <line x1="320" y1="521" x2="320" y2="539" />
+      <line x1="101" y1="320" x2="119" y2="320" />
+      <line x1="521" y1="320" x2="539" y2="320" />
+    </g>
+
+    <g mask="url(#smi-orbit-mask)">
+      <ellipse cx="320" cy="320" rx="355" ry="86.5" transform="rotate(-45 320 320)" stroke="#F3F1E4" stroke-width="22.5" />
+    </g>
+    <circle cx="62" cy="498" r="15.5" fill="#F3F1E4" />
+
+    <line x1="320" y1="320" x2="475.5" y2="161.5" stroke="#D3A864" stroke-width="3.2" />
+    <circle cx="320" cy="320" r="20" fill="#D3A864" />
+    <circle cx="475.5" cy="161.5" r="51" fill="#D3A864" />
+  </g>
 </svg>

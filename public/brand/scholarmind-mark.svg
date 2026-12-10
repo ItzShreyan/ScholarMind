@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" fill="none" role="img" aria-label="ScholarMind">
+  <!--
+    The ScholarMind mark, ink tone: for warm paper surfaces.
+
+    Self-contained on purpose — the palette is baked into the attributes rather
+    than declared in a <style> block or read from prefers-color-scheme, so the
+    mark looks identical wherever it is placed and cannot be re-tinted by the
+    page it lands on. The ivory twin lives beside it in scholarmind-mark-inverse.svg.
+  -->
+  <defs>
+    <clipPath id="sm-ink-clip">
+      <circle cx="320" cy="320" r="222" />
+    </clipPath>
+
+    <mask id="sm-ink-ring-mask">
+      <rect width="640" height="640" fill="#fff" />
+      <rect x="318.2" y="79" width="3.6" height="12" fill="#000" />
+      <rect x="318.2" y="549" width="3.6" height="12" fill="#000" />
+      <rect x="79" y="318.2" width="12" height="3.6" fill="#000" />
+      <rect x="549" y="318.2" width="12" height="3.6" fill="#000" />
+      <g transform="rotate(-45 320 320)">
+        <path d="M 320 233.5 A 355 86.5 0 1 0 320 406.5" stroke="#000" stroke-width="46" fill="none" />
+      </g>
+      <circle cx="475.5" cy="161.5" r="56" fill="#000" />
+    </mask>
+
+    <mask id="sm-ink-orbit-mask">
+      <rect width="640" height="640" fill="#fff" />
+      <path d="M 155 155 A 232.3 232.3 0 0 1 485 485" stroke="#000" stroke-width="50" fill="none" />
+      <circle cx="475.5" cy="161.5" r="63" fill="#000" />
+      <circle cx="62" cy="498" r="24" fill="#000" />
+    </mask>
+
+    <mask id="sm-ink-constellation-mask">
+      <rect width="640" height="640" fill="#fff" />
+      <g transform="rotate(-45 320 320)">
+        <ellipse cx="320" cy="320" rx="355" ry="86.5" stroke="#000" stroke-width="34" fill="none" />
+      </g>
+      <circle cx="475.5" cy="161.5" r="62" fill="#000" />
+    </mask>
+  </defs>
+
+  <!-- Inner constellation arcs and nodes -->
+  <g clip-path="url(#sm-ink-clip)" mask="url(#sm-ink-constellation-mask)">
+    <circle cx="468.2" cy="182.9" r="324" stroke="#0D141F" stroke-width="3.2" />
+    <circle cx="159.4" cy="355" r="301.3" stroke="#0D141F" stroke-width="3.2" />
+    <circle cx="157" cy="273" r="9.6" fill="#0D141F" />
+    <circle cx="249" cy="409" r="9.8" fill="#0D141F" />
+    <circle cx="410" cy="489" r="9.8" fill="#0D141F" />
+    <circle cx="421" cy="241" r="9.8" fill="#0D141F" />
+  </g>
+
+  <!-- Outer world ring and its four cardinal dial ticks -->
+  <circle cx="320" cy="320" r="232.3" stroke="#0D141F" stroke-width="27.3" mask="url(#sm-ink-ring-mask)" />
+  <g stroke="#0D141F" stroke-width="3.2">
+    <line x1="320" y1="101" x2="320" y2="119" />
+    <line x1="320" y1="521" x2="320" y2="539" />
+    <line x1="101" y1="320" x2="119" y2="320" />
+    <line x1="521" y1="320" x2="539" y2="320" />
+  </g>
+
+  <!-- Tilted orbit and the satellite on its lower left -->
+  <g mask="url(#sm-ink-orbit-mask)">
+    <ellipse cx="320" cy="320" rx="355" ry="86.5" transform="rotate(-45 320 320)" stroke="#0D141F" stroke-width="22.5" />
+  </g>
+  <circle cx="62" cy="498" r="15.5" fill="#0D141F" />
+
+  <!-- Ochre core, meridian link and the primary planet -->
+  <line x1="320" y1="320" x2="475.5" y2="161.5" stroke="#C49548" stroke-width="3.2" />
+  <circle cx="320" cy="320" r="20" fill="#C49548" />
+  <circle cx="475.5" cy="161.5" r="51" fill="#C49548" />
+</svg>

@@ -1,0 +1,92 @@
+/* ==========================================================================
+   SCHOLARMIND — BRAND LOCKUP
+   --------------------------------------------------------------------------
+   One lockup, two tones. The wordmark is typeset rather than drawn into the
+   SVG so it inherits the app's display face, stays selectable, and scales
+   crisply at any size.
+   ========================================================================== */
+
+.sm-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55em;
+  line-height: 1;
+  text-decoration: none;
+  color: inherit;
+}
+
+.sm-lockup__mark {
+  flex: none;
+}
+
+.sm-lockup__text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22em;
+}
+
+.sm-lockup__name {
+  font-family: var(--font-display), "Manrope", system-ui, sans-serif;
+  font-weight: 600;
+  letter-spacing: -0.028em;
+  font-size: 1em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.sm-lockup__tag {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-weight: 500;
+  font-size: 0.36em;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* ---- Tones ------------------------------------------------------------- */
+
+.sm-lockup[data-tone="ink"] .sm-lockup__name {
+  color: #0d141f;
+}
+
+.sm-lockup[data-tone="ink"] .sm-lockup__tag {
+  color: #9c6c34;
+}
+
+.sm-lockup[data-tone="ivory"] .sm-lockup__name {
+  color: #f3f1e4;
+}
+
+.sm-lockup[data-tone="ivory"] .sm-lockup__tag {
+  color: #d3a864;
+}
+
+/* ---- Size scale -------------------------------------------------------- */
+
+.sm-lockup[data-size="sm"] {
+  font-size: 0.9375rem; /* the mark is 1.05em of this */
+}
+
+.sm-lockup[data-size="md"] {
+  font-size: 1.125rem;
+}
+
+.sm-lockup[data-size="lg"] {
+  font-size: 1.5rem;
+}
+
+.sm-lockup[data-tone] .sm-lockup__mark {
+  width: 1.12em;
+  height: 1.12em;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sm-lockup__mark {
+    transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  a.sm-lockup:hover .sm-lockup__mark {
+    transform: rotate(-8deg);
+  }
+}

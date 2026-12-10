@@ -28,11 +28,13 @@ export function BrandLink({ href, subtitle, allowMobileHostShortcut = false }: B
       className="flex items-center gap-3"
       title={allowMobileHostShortcut ? "Shift + click, or tap on mobile, to open the host panel" : "Shift + click to open the host panel"}
     >
-      <Logo size={44} variant="icon" />
+      <Logo size={38} variant="icon" />
       <div>
-        <p className="text-sm font-semibold">ScholarMind</p>
-        <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-[var(--accent-coral)]">by Mind</p>
-        <p className="muted text-xs">{subtitle}</p>
+        <p className="text-sm font-semibold leading-none">ScholarMind</p>
+        <p className="mt-1.5 text-[10px] font-medium uppercase tracking-[0.22em] text-[var(--accent-coral)]">
+          Learning World
+        </p>
+        <p className="muted mt-1 text-xs">{subtitle}</p>
       </div>
     </Link>
   );
