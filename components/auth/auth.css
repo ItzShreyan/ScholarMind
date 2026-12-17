@@ -1,0 +1,1341 @@
+/* ==========================================================================
+   SCHOLARMIND — AUTHENTICATION WORLD
+   --------------------------------------------------------------------------
+   This page is deliberately theme-independent. The left half is always the
+   ink learning world; the right half is always warm ivory paper. That pairing
+   IS the design, so it does not follow the light/dark toggle.
+
+   Every colour here is a token. Motion follows the project rule: transform
+   and opacity only. `data-motion` on <html> switches the ambient loops off.
+   ========================================================================== */
+
+.auth-page {
+  --scene-ink: #080d12;
+  --scene-deep: #101922;
+  --scene-raised: #17232d;
+  --scene-stone: #2b3843;
+  --scene-amber: #dca566;
+  --scene-amber-light: #e9ce9a;
+  --scene-blue: #88b7ce;
+  --scene-mint: #8fc2ac;
+  --scene-ivory: #f1ede4;
+
+  --paper: #faf8f3;
+  --paper-raise: #ffffff;
+  --paper-line: rgba(24, 33, 42, 0.1);
+  --paper-line-strong: rgba(24, 33, 42, 0.18);
+  --paper-ink: #18212a;
+  --paper-soft: #4b5761;
+  --paper-muted: #77818a;
+  --paper-amber: #9c6c34;
+  --paper-amber-soft: rgba(156, 108, 52, 0.1);
+  --paper-danger: #a83f33;
+
+  position: relative;
+  /*
+   * One viewport, minus the site announcement banner that streams in above the
+   * page (measured by `useBannerOffset`). With no banner the fallback is 0 and
+   * this is the same 100svh it always was.
+   */
+  min-height: calc(100svh - var(--banner-offset, 0px));
+  background: var(--scene-ink);
+  color: var(--paper-ink);
+  font-family: var(--font-body), Inter, system-ui, sans-serif;
+}
+
+/* ---- Split ------------------------------------------------------------- */
+
+.auth-split {
+  display: grid;
+  grid-template-columns: 1fr;
+  min-height: calc(100svh - var(--banner-offset, 0px));
+}
+
+@media (min-width: 1024px) {
+  .auth-split {
+    grid-template-columns: 45fr 55fr;
+    /*
+     * At desktop the composition is exactly one viewport high: the gate never
+     * moves away, and the form panel scrolls inside itself when a view is
+     * taller than the screen — sign-up with the password meter is the common
+     * case. Without this the whole page scrolled and the scene's statement,
+     * pinned to the foot of the scene, was pushed below the fold.
+     */
+    height: calc(100svh - var(--banner-offset, 0px));
+  }
+
+  .auth-scene {
+    height: 100%;
+  }
+
+  .auth-panel {
+    height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* The page scrollbar is styled for ink; the panel is ivory, so it gets its
+       own thumb — a pale one would be invisible on paper. */
+    scrollbar-width: thin;
+    scrollbar-color: rgba(24, 33, 42, 0.22) transparent;
+  }
+
+  .auth-panel::-webkit-scrollbar {
+    width: 8px;
+  }
+
+  .auth-panel::-webkit-scrollbar-thumb {
+    background: rgba(24, 33, 42, 0.18);
+    border-radius: 999px;
+  }
+
+  .auth-panel::-webkit-scrollbar-thumb:hover {
+    background: rgba(24, 33, 42, 0.3);
+  }
+}
+
+/* ---- Left: the learning world ----------------------------------------- */
+
+.auth-scene {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 78% 52% at 50% 18%, rgba(220, 165, 102, 0.16), transparent 68%),
+    radial-gradient(ellipse 90% 60% at 50% 104%, rgba(136, 183, 206, 0.14), transparent 72%),
+    linear-gradient(178deg, #0b131a 0%, #080d12 52%, #060a0e 100%);
+  padding: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  /* The lock-up sits at the top, the statement at the foot, the gate between. */
+  justify-content: space-between;
+}
+
+/* Faint architectural grid — the world is a built place, not a vacuum. */
+.auth-scene::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.5;
+  background-image:
+    linear-gradient(rgba(243, 240, 233, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(243, 240, 233, 0.03) 1px, transparent 1px);
+  background-size: 58px 58px;
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 44%, #000 20%, transparent 78%);
+  -webkit-mask-image: radial-gradient(ellipse 70% 60% at 50% 44%, #000 20%, transparent 78%);
+}
+
+/* A single warm lamp behind the gate. */
+.auth-scene::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: 58%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(circle, rgba(220, 165, 102, 0.2), transparent 66%);
+}
+
+/*
+ * The photograph fills the whole panel and everything else is composed on top
+ * of it: the lock-up at the head, the statement at the foot. The art is
+ * absolutely positioned so it never contributes height — the composition stays
+ * put when the copy changes length between authentication states.
+ */
+.auth-scene__media {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+.gate {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: linear-gradient(178deg, #0b131a 0%, #080d12 52%, #060a0e 100%);
+}
+
+.gate__photo {
+  object-fit: cover;
+  object-position: 50% 50%;
+}
+
+/*
+ * Legibility scrim. Three gradients rather than one: a weighted foot for the
+ * statement, a light head for the lock-up, and a vignette so the frame reads as
+ * a lit opening rather than a photograph pasted into the page.
+ */
+.gate__scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(6, 10, 14, 0.7) 0%, rgba(6, 10, 14, 0) 20%),
+    linear-gradient(0deg, rgba(6, 10, 14, 0.95) 0%, rgba(6, 10, 14, 0.66) 24%, rgba(6, 10, 14, 0) 50%),
+    radial-gradient(ellipse 80% 64% at 50% 44%, rgba(6, 10, 14, 0) 44%, rgba(6, 10, 14, 0.5) 100%);
+}
+
+/*
+ * The drawn overlay shares the photograph's coordinate space. `slice` on the
+ * SVG is the exact equivalent of `object-fit: cover`, so the lock stays on the
+ * archway at every viewport size instead of drifting off it.
+ */
+.gate__overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+
+.auth-scene__copy {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding-bottom: 0.5rem;
+}
+
+/* ---- Scene typography -------------------------------------------------- */
+
+.auth-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.625rem;
+  font-weight: 500;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--scene-amber);
+}
+
+.auth-eyebrow::before {
+  content: "";
+  width: 18px;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.65;
+}
+
+.auth-headline {
+  font-family: var(--font-display), Manrope, var(--font-inter), system-ui, sans-serif;
+  font-weight: 600;
+  letter-spacing: -0.042em;
+  line-height: 0.98;
+  font-size: clamp(1.85rem, 3.6vw, 3.05rem);
+  color: var(--scene-ivory);
+  text-wrap: balance;
+  margin: 0;
+}
+
+.auth-support {
+  margin: 0;
+  max-width: 34ch;
+  font-size: 0.9375rem;
+  line-height: 1.6;
+  color: rgba(241, 237, 228, 0.66);
+}
+
+/* ---- Status readout --------------------------------------------------- */
+
+.auth-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  align-self: flex-start;
+  padding: 0.3rem 0.6rem 0.3rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid rgba(241, 237, 228, 0.12);
+  background: rgba(16, 25, 34, 0.6);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.625rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(241, 237, 228, 0.72);
+}
+
+.auth-status__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 3px rgba(241, 237, 228, 0.06);
+}
+
+.auth-status[data-tone="amber"] {
+  color: var(--scene-amber);
+  border-color: rgba(220, 165, 102, 0.28);
+}
+
+.auth-status[data-tone="mint"] {
+  color: var(--scene-mint);
+  border-color: rgba(143, 194, 172, 0.3);
+}
+
+.auth-status[data-tone="danger"] {
+  color: #e2796c;
+  border-color: rgba(226, 121, 108, 0.3);
+}
+
+/* ---- Right: the ivory panel ------------------------------------------- */
+
+.auth-panel {
+  position: relative;
+  background:
+    radial-gradient(ellipse 64% 40% at 88% 0%, rgba(220, 165, 102, 0.1), transparent 62%),
+    radial-gradient(ellipse 60% 44% at 2% 100%, rgba(136, 183, 206, 0.08), transparent 66%),
+    var(--paper);
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.auth-panel__inner {
+  width: 100%;
+  max-width: 30rem;
+  margin: 0 auto;
+  padding: 1.5rem 1.5rem 2rem;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+}
+
+@media (min-width: 640px) {
+  .auth-panel__inner {
+    padding: 2rem 2.5rem 2.5rem;
+  }
+}
+
+@media (min-width: 1280px) {
+  .auth-panel__inner {
+    padding: 2.5rem 3.5rem 3rem;
+  }
+}
+
+.auth-panel__body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 1.5rem 0;
+}
+
+.auth-panel__eyebrow {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.625rem;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--paper-amber);
+}
+
+.auth-panel__headline {
+  margin: 0.65rem 0 0;
+  font-family: var(--font-display), Manrope, var(--font-editorial), Georgia, serif;
+  font-weight: 600;
+  font-size: clamp(1.75rem, 2.6vw, 2.35rem);
+  letter-spacing: -0.035em;
+  line-height: 1.06;
+  color: var(--paper-ink);
+  text-wrap: balance;
+}
+
+.auth-panel__support {
+  margin: 0.6rem 0 0;
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  color: var(--paper-soft);
+}
+
+/*
+ * The first control after the heading block gets the same breath of space in
+ * every view — a Google button, a form, a status chip or a confirmation card.
+ * Views that set their own top margin later in this file still win, so the
+ * forms keep their slightly larger lead-in.
+ */
+.auth-panel__support + * {
+  margin-top: 1.5rem;
+}
+
+.auth-topbar {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.auth-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: inherit;
+  text-decoration: none;
+}
+
+.auth-brand__mark {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  border: 1px solid rgba(241, 237, 228, 0.14);
+  background: rgba(23, 35, 45, 0.8);
+  overflow: hidden;
+}
+
+.auth-brand__name {
+  font-family: var(--font-display), Manrope, system-ui, sans-serif;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--scene-ivory);
+}
+
+.auth-brand__name small {
+  display: block;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.5rem;
+  font-weight: 500;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: var(--scene-amber);
+  margin-top: 2px;
+}
+
+/* The same lock-up on paper. */
+.auth-brand--paper .auth-brand__name {
+  color: var(--paper-ink);
+}
+
+.auth-brand--paper .auth-brand__mark {
+  border-color: var(--paper-line);
+  background: var(--paper-raise);
+}
+
+.auth-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: rgba(241, 237, 228, 0.6);
+  text-decoration: none;
+  border-radius: 999px;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid transparent;
+  transition: color 160ms ease, border-color 160ms ease, background-color 160ms ease;
+}
+
+.auth-back:hover {
+  color: var(--scene-ivory);
+  border-color: rgba(241, 237, 228, 0.14);
+  background: rgba(23, 35, 45, 0.6);
+}
+
+.auth-back--paper {
+  color: var(--paper-muted);
+}
+
+.auth-back--paper:hover {
+  color: var(--paper-ink);
+  border-color: var(--paper-line);
+  background: rgba(24, 33, 42, 0.04);
+}
+
+/* ---- Fields ------------------------------------------------------------ */
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin-top: 1.75rem;
+}
+
+.auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.auth-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--paper-soft);
+  transition: color 160ms ease;
+}
+
+.auth-field[data-focused="true"] .auth-label {
+  color: var(--paper-amber);
+}
+
+.auth-label__hint {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--paper-muted);
+}
+
+/*
+ * The input is a shell: border, background and an animated light that travels
+ * its outline while focused. The light is a 1px bar translated across — a
+ * transform, not a background animation.
+ */
+.auth-shell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid var(--paper-line-strong);
+  background: var(--paper-raise);
+  padding: 0 0.875rem;
+  min-height: 50px;
+  transition: border-color 160ms ease, box-shadow 200ms ease, background-color 160ms ease;
+}
+
+.auth-shell:hover {
+  border-color: rgba(24, 33, 42, 0.26);
+}
+
+.auth-field[data-focused="true"] .auth-shell {
+  border-color: var(--paper-amber);
+  box-shadow: 0 0 0 3px rgba(156, 108, 52, 0.12);
+}
+
+.auth-field[data-invalid="true"] .auth-shell {
+  border-color: var(--paper-danger);
+  box-shadow: 0 0 0 3px rgba(168, 63, 51, 0.1);
+}
+
+.auth-shell__light {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 1.5px;
+  width: 38%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--paper-amber), transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.auth-field[data-focused="true"] .auth-shell__light {
+  opacity: 1;
+}
+
+.auth-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  padding: 0.8rem 0;
+  font-family: inherit;
+  font-size: 0.9375rem;
+  color: var(--paper-ink);
+  appearance: none;
+}
+
+.auth-input::placeholder {
+  color: #9aa3aa;
+}
+
+/* Safari removes the caret colour from transparent inputs without this. */
+.auth-input:focus {
+  outline: none;
+}
+
+.auth-shell__icon {
+  flex-shrink: 0;
+  color: var(--paper-muted);
+  display: grid;
+  place-items: center;
+  transition: color 160ms ease;
+}
+
+.auth-field[data-focused="true"] .auth-shell__icon {
+  color: var(--paper-amber);
+}
+
+.auth-reveal {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 30px;
+  padding: 0 0.35rem;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-family: inherit;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--paper-muted);
+  cursor: pointer;
+  transition: color 160ms ease, background-color 160ms ease;
+}
+
+.auth-reveal:hover {
+  color: var(--paper-ink);
+  background: rgba(24, 33, 42, 0.05);
+}
+
+.auth-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--paper-danger);
+  margin: 0;
+}
+
+.auth-hint {
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--paper-muted);
+  margin: 0;
+}
+
+.auth-field__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.15rem;
+}
+
+.auth-link {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--paper-amber);
+  text-decoration: none;
+  border-radius: 6px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.auth-link:hover {
+  color: var(--paper-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.auth-link--quiet {
+  color: var(--paper-muted);
+  font-weight: 500;
+}
+/* ---- Primary action ---------------------------------------------------- */
+
+.auth-submit {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 52px;
+  margin-top: 0.25rem;
+  padding: 0 1.25rem;
+  border: 0;
+  border-radius: 14px;
+  overflow: hidden;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: #1a1208;
+  background: linear-gradient(103deg, #e9ce9a 0%, #dca566 48%, #c08f4d 100%);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.4) inset,
+    0 10px 26px rgba(156, 108, 52, 0.24);
+  transition: box-shadow 200ms ease, filter 200ms ease, opacity 160ms ease;
+}
+
+.auth-submit:hover:not(:disabled) {
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.5) inset,
+    0 14px 32px rgba(156, 108, 52, 0.3);
+  filter: brightness(1.03);
+}
+
+.auth-submit:active:not(:disabled) {
+  filter: brightness(0.97);
+}
+
+.auth-submit:disabled {
+  cursor: progress;
+  opacity: 0.85;
+}
+
+/* A slow sheen crossing the button on hover only — never looping. */
+.auth-submit__sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(104deg, transparent 32%, rgba(255, 255, 255, 0.45) 50%, transparent 68%);
+  opacity: 0;
+  transform: translateX(-60%);
+  transition: opacity 200ms ease;
+}
+
+.auth-submit:hover:not(:disabled) .auth-submit__sheen {
+  opacity: 1;
+}
+
+.auth-submit__label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.auth-submit__arrow {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.auth-submit:hover:not(:disabled) .auth-submit__arrow {
+  transform: translateX(3px);
+}
+
+/* ---- Secondary action / Google ---------------------------------------- */
+
+.auth-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  width: 100%;
+  min-height: 50px;
+  padding: 0 1rem;
+  border-radius: 14px;
+  border: 1px solid var(--paper-line-strong);
+  background: var(--paper-raise);
+  color: var(--paper-ink);
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+}
+
+.auth-secondary:hover:not(:disabled) {
+  border-color: rgba(24, 33, 42, 0.3);
+  background: #fff;
+  box-shadow: 0 4px 14px rgba(24, 33, 42, 0.06);
+}
+
+.auth-secondary:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.auth-secondary--quiet {
+  background: transparent;
+  border-color: var(--paper-line);
+  font-weight: 500;
+  color: var(--paper-soft);
+}
+
+/* ---- Divider ----------------------------------------------------------- */
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 1.15rem 0 1.15rem;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.625rem;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--paper-muted);
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--paper-line-strong), transparent);
+}
+
+/* ---- Notices ----------------------------------------------------------- */
+
+.auth-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  margin-top: 1rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.auth-notice[data-tone="error"] {
+  border-color: rgba(168, 63, 51, 0.24);
+  background: rgba(168, 63, 51, 0.07);
+  color: #8f352b;
+}
+
+.auth-notice[data-tone="success"] {
+  border-color: rgba(63, 122, 99, 0.26);
+  background: rgba(63, 122, 99, 0.07);
+  color: #2f6b52;
+}
+
+.auth-notice[data-tone="info"] {
+  border-color: rgba(47, 111, 143, 0.2);
+  background: rgba(47, 111, 143, 0.06);
+  color: #2b6280;
+}
+
+.auth-notice__icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+/* ---- Password strength ------------------------------------------------- */
+
+.pw {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.15rem;
+}
+
+.pw__track {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
+.pw__seg {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(24, 33, 42, 0.09);
+  overflow: hidden;
+}
+
+.pw__fill {
+  /*
+   * A <span> is inline by default, and width/height/transform do not apply to
+   * inline boxes — without this the segments stayed empty at any score.
+   */
+  display: block;
+  height: 100%;
+  width: 100%;
+  border-radius: 2px;
+  transform-origin: left center;
+}
+
+.pw__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--paper-muted);
+}
+
+.pw__label {
+  font-weight: 600;
+}
+
+.pw__label[data-score="1"] { color: #a83f33; }
+.pw__label[data-score="2"] { color: #96631c; }
+.pw__label[data-score="3"] { color: #2f6f8f; }
+.pw__label[data-score="4"] { color: #2f6b52; }
+
+.pw__reqs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pw__req {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.6875rem;
+  line-height: 1.4;
+  color: var(--paper-muted);
+}
+
+.pw__req[data-met="true"] {
+  color: #2f6b52;
+}
+
+.pw__req-mark {
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  flex-shrink: 0;
+}
+
+.pw__req[data-met="true"] .pw__req-mark {
+  background: currentColor;
+  color: #2f6b52;
+}
+
+.pw__req[data-met="true"] .pw__req-mark::after {
+  content: "";
+  width: 5px;
+  height: 3px;
+  border-left: 1.5px solid #fff;
+  border-bottom: 1.5px solid #fff;
+  transform: rotate(-45deg) translateY(-1px);
+}
+
+/* ---- Email chip (verification screens) -------------------------------- */
+
+.auth-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  max-width: 100%;
+  padding: 0.45rem 0.7rem;
+  border-radius: 10px;
+  border: 1px solid var(--paper-line);
+  background: rgba(24, 33, 42, 0.035);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.75rem;
+  color: var(--paper-ink);
+  overflow-wrap: anywhere;
+}
+
+.auth-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 1.35rem;
+}
+
+.auth-actions--row {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.auth-actions--row > * {
+  flex: 1 1 10rem;
+}
+
+/* ---- Footer ------------------------------------------------------------ */
+
+.auth-footer {
+  margin-top: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.auth-footer__switch {
+  font-size: 0.8125rem;
+  color: var(--paper-soft);
+}
+
+.auth-footer__legal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  font-size: 0.6875rem;
+  color: var(--paper-muted);
+}
+
+.auth-footer__legal a {
+  color: var(--paper-muted);
+  text-decoration: none;
+}
+
+.auth-footer__legal a:hover {
+  color: var(--paper-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ---- Screen-reader only ----------------------------------------------- */
+
+.auth-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---- Mobile / tablet --------------------------------------------------- */
+
+@media (max-width: 1023px) {
+  /*
+   * The world becomes a short band above the form, not a shrunken copy of the
+   * desktop composition. The band is a fixed height and the photograph inside
+   * it is cover-cropped to the centre of the arch, so the form is never pushed
+   * below the fold by a graphic — the graphic gets whatever room is left.
+   */
+  .auth-scene {
+    height: clamp(168px, 27svh, 224px);
+    min-height: 0;
+    padding: 0.85rem 1.1rem 0.6rem;
+    gap: 0.35rem;
+  }
+
+  /* The band is short, so the scrim leans harder on the bottom edge. */
+  .gate__scrim {
+    background:
+      linear-gradient(180deg, rgba(6, 10, 14, 0.55) 0%, rgba(6, 10, 14, 0) 34%),
+      linear-gradient(0deg, rgba(6, 10, 14, 0.9) 0%, rgba(6, 10, 14, 0) 46%);
+  }
+
+  /* The big statement moves into the form panel on small screens. */
+  .auth-scene__copy {
+    display: none;
+  }
+
+  .auth-panel__inner {
+    padding-top: 1.25rem;
+  }
+}
+
+@media (max-width: 639px) {
+  .auth-scene {
+    padding: 0.7rem 0.9rem 0.45rem;
+  }
+
+  .auth-panel__body {
+    padding: 1.25rem 0 0;
+    justify-content: flex-start;
+  }
+
+  .auth-panel__headline {
+    font-size: 1.7rem;
+  }
+
+  .auth-form {
+    margin-top: 1.35rem;
+  }
+
+  .auth-submit,
+  .auth-secondary {
+    min-height: 52px;
+  }
+}
+
+/* ---- Reduced motion ---------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-submit__sheen,
+  .auth-shell__light {
+    display: none;
+  }
+}
+
+html[data-motion="off"] .auth-submit__sheen,
+html[data-motion="off"] .auth-shell__light {
+  display: none;
+}
+/* ==========================================================================
+   ADDITIONS — parts added with the redesigned screens
+   --------------------------------------------------------------------------
+   The scene's SVG, the two-column name row, the confirmation blocks and the
+   paper-side status chip. Same rules as above: tokens only, transform and
+   opacity for movement.
+   ========================================================================== */
+
+/* ---- Two-column row (first / last name) -------------------------------- */
+
+.auth-form__row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.85rem;
+}
+
+@media (min-width: 480px) {
+  .auth-form__row {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* ---- Confirmation block ------------------------------------------------ */
+
+.auth-sent {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  margin-top: 1.25rem;
+  padding: 0.9rem 1rem;
+  border-radius: 14px;
+  border: 1px solid rgba(63, 122, 99, 0.22);
+  background: rgba(63, 122, 99, 0.06);
+}
+
+.auth-sent--warn {
+  border-color: rgba(156, 108, 52, 0.28);
+  background: rgba(156, 108, 52, 0.08);
+}
+
+.auth-sent__mark {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: rgba(63, 122, 99, 0.14);
+  color: #2f6b52;
+}
+
+.auth-sent__mark--amber {
+  background: rgba(220, 165, 102, 0.2);
+  color: var(--paper-amber);
+}
+
+.auth-sent--warn .auth-sent__mark,
+.auth-sent__mark--danger {
+  background: rgba(168, 63, 51, 0.12);
+  color: var(--paper-danger);
+}
+
+.auth-sent__title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--paper-ink);
+}
+
+.auth-sent__copy {
+  margin: 0.2rem 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--paper-soft);
+}
+
+/* ---- Status chip on paper ---------------------------------------------- */
+
+.auth-status--paper {
+  margin-top: 1rem;
+  border-color: var(--paper-line-strong);
+  background: rgba(24, 33, 42, 0.04);
+  color: var(--paper-soft);
+}
+
+.auth-status--paper .auth-status__dot {
+  box-shadow: 0 0 0 3px rgba(24, 33, 42, 0.06);
+}
+
+.auth-status--paper[data-tone="amber"] {
+  color: var(--paper-amber);
+  border-color: rgba(156, 108, 52, 0.3);
+  background: var(--paper-amber-soft);
+}
+
+.auth-status--paper[data-tone="mint"] {
+  color: #2f6b52;
+  border-color: rgba(63, 122, 99, 0.3);
+  background: rgba(63, 122, 99, 0.07);
+}
+
+.auth-status--paper[data-tone="danger"] {
+  color: var(--paper-danger);
+  border-color: rgba(168, 63, 51, 0.28);
+  background: rgba(168, 63, 51, 0.07);
+}
+
+/* ---- Spinner ----------------------------------------------------------- */
+
+.auth-spin {
+  animation: auth-spin 820ms linear infinite;
+}
+
+@keyframes auth-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The submit control doubles as a link on completion screens. */
+a.auth-submit {
+  text-decoration: none;
+  color: #1a1208;
+}
+
+/* ---- Focus visibility -------------------------------------------------- */
+
+.auth-page :where(a, button, input, [tabindex]):focus-visible {
+  outline: 2px solid var(--paper-amber);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/*
+ * Inputs live inside `.auth-shell`, which already draws the focus state — an
+ * amber border plus a 3px halo. The generic ring above would add a second
+ * outline inside the shell, so it is removed for the input itself.
+ */
+.auth-page .auth-input:focus-visible {
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-spin {
+    animation: none;
+  }
+}
+
+html[data-motion="off"] .auth-spin {
+  animation: none;
+}
+/* ==========================================================================
+   THE OPENING — the gate draws itself apart on first paint
+   --------------------------------------------------------------------------
+   Two ink leaves sit over the page, lit by a seam that draws downward with the
+   mark at its centre. They then part and the page is simply there — no spinner,
+   no progress bar, nothing to read.
+
+   The overlay is `pointer-events: none` for its whole life, so the form is
+   usable from the very first frame: this is a curtain, not a loading screen.
+   Movement is `transform` and `opacity` only, both compositor properties.
+   ========================================================================== */
+
+.entry {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  overflow: hidden;
+  pointer-events: none;
+  /* The leaves cover the page completely; nothing behind may bleed through. */
+  background: transparent;
+  /*
+   * Failsafe. The curtain is server-rendered, so if the bundle never arrives —
+   * a slow connection, a script error, JavaScript disabled — it must still
+   * lift. A pure-CSS animation hides it a beat after React's own ceiling has
+   * passed. When React is running it has already unmounted this node long
+   * before the animation fires.
+   */
+  animation: entry-lift 10ms linear 2.4s forwards;
+}
+
+@keyframes entry-lift {
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+.entry__leaf {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 50.5%;
+  background:
+    radial-gradient(ellipse 90% 60% at 50% 46%, rgba(220, 165, 102, 0.09), transparent 70%),
+    linear-gradient(180deg, #0b131a 0%, #080d12 58%, #060a0e 100%);
+  will-change: transform;
+}
+
+.entry__leaf--left {
+  left: 0;
+  box-shadow: inset -1px 0 0 rgba(233, 206, 154, 0.16);
+}
+
+.entry__leaf--right {
+  right: 0;
+  box-shadow: inset 1px 0 0 rgba(233, 206, 154, 0.16);
+}
+
+/* The warm light held in the seam while the gate is still shut. */
+.entry__glow {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 40vw;
+  max-width: 520px;
+  transform: translateX(-50%);
+  background: radial-gradient(
+    ellipse 42% 62% at 50% 50%,
+    rgba(220, 165, 102, 0.22),
+    rgba(220, 165, 102, 0.06) 46%,
+    transparent 72%
+  );
+  pointer-events: none;
+}
+
+/* A single hairline of light down the join, drawn from the top. */
+.entry__seam {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  margin-left: -0.5px;
+  transform-origin: 50% 0;
+  background: linear-gradient(
+    180deg,
+    rgba(233, 206, 154, 0) 0%,
+    rgba(233, 206, 154, 0.85) 38%,
+    rgba(220, 165, 102, 0.55) 72%,
+    rgba(233, 206, 154, 0) 100%
+  );
+  pointer-events: none;
+}
+
+.entry__mark {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+/*
+ * The mark sits in a warm pool so it reads as carved light rather than a logo
+ * pasted onto a black rectangle.
+ */
+.entry__mark::before {
+  content: "";
+  position: absolute;
+  width: clamp(220px, 26vw, 340px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(220, 165, 102, 0.16), transparent 68%);
+}
+
+/* No motion at all: the curtain never appears, so nothing can get stuck. */
+html[data-motion="off"] .entry {
+  display: none;
+}

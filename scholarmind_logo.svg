@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" fill="none" role="img" aria-label="ScholarMind Logo">
+  <style>
+    :root {
+      --sm-ink: #F3F1E4;
+      --sm-accent: #D3A864;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --sm-ink: #0D141F;
+        --sm-accent: #C49548;
+      }
+    }
+    .sm-ink-stroke { stroke: var(--sm-ink); }
+    .sm-ink-fill { fill: var(--sm-ink); }
+    .sm-accent-stroke { stroke: var(--sm-accent); }
+    .sm-accent-fill { fill: var(--sm-accent); }
+  </style>
+
+  <defs>
+    <clipPath id="sm-inner-clip">
+      <circle cx="320" cy="320" r="222" />
+    </clipPath>
+
+    <mask id="sm-ring-mask">
+      <rect width="640" height="640" fill="white" />
+      <rect x="318.2" y="79" width="3.6" height="12" fill="black" />
+      <rect x="318.2" y="549" width="3.6" height="12" fill="black" />
+      <rect x="79" y="318.2" width="12" height="3.6" fill="black" />
+      <rect x="549" y="318.2" width="12" height="3.6" fill="black" />
+      <g transform="rotate(-45 320 320)">
+        <path d="M 320 233.5 A 355 86.5 0 1 0 320 406.5" stroke="black" stroke-width="46" fill="none" />
+      </g>
+      <circle cx="475.5" cy="161.5" r="56" fill="black" />
+    </mask>
+
+    <mask id="sm-orbit-mask">
+      <rect width="640" height="640" fill="white" />
+      <path d="M 155 155 A 232.3 232.3 0 0 1 485 485" stroke="black" stroke-width="50" fill="none" />
+      <circle cx="475.5" cy="161.5" r="63" fill="black" />
+      <circle cx="62" cy="498" r="24" fill="black" />
+    </mask>
+
+    <mask id="sm-constellation-mask">
+      <rect width="640" height="640" fill="white" />
+      <g transform="rotate(-45 320 320)">
+        <ellipse cx="320" cy="320" rx="355" ry="86.5" stroke="black" stroke-width="34" fill="none" />
+      </g>
+      <circle cx="475.5" cy="161.5" r="62" fill="black" />
+    </mask>
+  </defs>
+
+  <!-- 1. Inner Constellation Arcs & Nodes -->
+  <g clip-path="url(#sm-inner-clip)" mask="url(#sm-constellation-mask)">
+    <circle cx="468.2" cy="182.9" r="324.0" class="sm-ink-stroke" stroke-width="3.2" />
+    <circle cx="159.4" cy="355.0" r="301.3" class="sm-ink-stroke" stroke-width="3.2" />
+    <circle cx="157" cy="273" r="9.6" class="sm-ink-fill" />
+    <circle cx="249" cy="409" r="9.8" class="sm-ink-fill" />
+    <circle cx="410" cy="489" r="9.8" class="sm-ink-fill" />
+    <circle cx="421" cy="241" r="9.8" class="sm-ink-fill" />
+  </g>
+
+  <!-- 2. Main Outer World Ring + 4 Inner Cardinal Dial Ticks -->
+  <circle cx="320" cy="320" r="232.3" class="sm-ink-stroke" stroke-width="27.3" mask="url(#sm-ring-mask)" />
+  <g class="sm-ink-stroke" stroke-width="3.2">
+    <line x1="320" y1="101" x2="320" y2="119" />
+    <line x1="320" y1="521" x2="320" y2="539" />
+    <line x1="101" y1="320" x2="119" y2="320" />
+    <line x1="521" y1="320" x2="539" y2="320" />
+  </g>
+
+  <!-- 3. Tilted Orbital Ellipse + Lower-Left Satellite Node -->
+  <g mask="url(#sm-orbit-mask)">
+    <ellipse cx="320" cy="320" rx="355" ry="86.5" transform="rotate(-45 320 320)" class="sm-ink-stroke" stroke-width="22.5" />
+  </g>
+  <circle cx="62" cy="498" r="15.5" class="sm-ink-fill" />
+
+  <!-- 4. Gold Focal Core, Meridian Link & Primary Planet -->
+  <line x1="320" y1="320" x2="475.5" y2="161.5" class="sm-accent-stroke" stroke-width="3.2" />
+  <circle cx="320" cy="320" r="20" class="sm-accent-fill" />
+  <circle cx="475.5" cy="161.5" r="51" class="sm-accent-fill" />
+</svg>

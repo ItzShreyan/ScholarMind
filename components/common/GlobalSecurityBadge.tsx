@@ -14,7 +14,13 @@ export function GlobalSecurityBadge() {
   // footer's Security link) on that route.
   const hideOnLanding = pathname === "/";
 
-  if (hideOnStudio || hideOnLanding) return null;
+  // The auth screen is a single, fixed two-panel composition — ink gateway on
+  // the left, ivory form on the right. A floating badge lands on that paper
+  // beside the form's own footer and reads as an overlay that failed to
+  // dismiss. The sign-in flow states its security story in the form itself.
+  const hideOnAuth = pathname === "/auth" || pathname.startsWith("/auth/");
+
+  if (hideOnStudio || hideOnLanding || hideOnAuth) return null;
 
   return (
     <div className="fixed bottom-3 right-3 z-20 hidden sm:block">
