@@ -60,6 +60,15 @@ export const emptySceneSignals: AuthSceneSignals = {
   requirementsMet: 0
 };
 
+/**
+ * The machine-readable readout shown on the scene's status chip.
+ *
+ * `open` is the resting state of the gate; it is never the result of a
+ * request. Only `waiting` and `verified` can come from a confirmed provider
+ * response, and `locked` only from a real failure.
+ */
+export type AuthStatusKey = "open" | "waiting" | "verified" | "locked";
+
 /** A message shown under the form. Never rendered without a real cause. */
 export type AuthNotice = {
   tone: "error" | "success" | "info";

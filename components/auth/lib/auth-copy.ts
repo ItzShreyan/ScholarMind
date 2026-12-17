@@ -1,4 +1,4 @@
-import type { AuthView, AuthVisualState } from "./auth-types";
+import type { AuthStatusKey, AuthView, AuthVisualState } from "./auth-types";
 
 /**
  * All copy for the authentication experience, in one place.
@@ -144,12 +144,15 @@ export const PANEL_COPY: Record<AuthViewKey, PanelCopy> = {
   }
 };
 
-/** Small technical labels used in the scene's status readout. */
-export const STATUS_LABELS = {
+/**
+ * The scene's status readout, one label per `AuthStatusKey`.
+ *
+ * Written for the chip rather than for the panel: a short phrase that describes
+ * the gate in the artwork, so the picture and the words always agree.
+ */
+export const STATUS_LABELS: Record<AuthStatusKey, string> = {
+  open: "Gateway open",
   waiting: "Waiting for verification",
   verified: "Verified",
-  protecting: "Protecting",
-  open: "Open",
-  locked: "Locked",
-  idle: "Idle"
-} as const;
+  locked: "Locked"
+};

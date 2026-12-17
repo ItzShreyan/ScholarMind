@@ -1,4 +1,4 @@
-import type { AuthView, AuthVisualState, VaultPhase } from "./auth-types";
+import type { AuthStatusKey, AuthView, AuthVisualState, VaultPhase } from "./auth-types";
 
 /**
  * The bridge between authentication results and animation.
@@ -106,14 +106,12 @@ export function sceneShowsVault(state: AuthVisualState): boolean {
   }
 }
 
-export type AuthStatusKey = "waiting" | "verified" | "locked" | "open" | "idle";
-
 /**
  * The short machine-readable status shown in the scene's readout chip.
  *
  * Deliberately conservative: a form being submitted is not a success, so
- * `submitting` still reads as idle on the chip. Only the confirmed state turns
- * the chip mint.
+ * `submitting` still reads as `open` on the chip — the gate it describes is the
+ * one in the artwork, not the request. Only a confirmed result turns it mint.
  */
 export function statusFor(state: AuthVisualState): AuthStatusKey {
   switch (state) {
@@ -128,7 +126,7 @@ export function statusFor(state: AuthVisualState): AuthStatusKey {
     case "signup-error":
       return "locked";
     default:
-      return "idle";
+      return "open";
   }
 }
 

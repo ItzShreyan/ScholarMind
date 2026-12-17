@@ -20,6 +20,7 @@ import { createSmoothScroll, type SmoothScrollController } from "@/components/la
 import { useExperienceLoader } from "@/components/landing/useExperienceLoader";
 import { STAGE_ORDER, type StageId } from "@/components/landing/experienceContent";
 import { useMotionTier } from "@/hooks/useMotionTier";
+import { useBannerOffset } from "@/hooks/useBannerOffset";
 import { useWorldScrollProgress } from "@/components/world/landing/useWorldScrollProgress";
 import {
   MAX_WORLD_PROGRESS,
@@ -174,26 +175,7 @@ export function ScholarMindExperience() {
    * message wraps to two lines on a phone. With no banner there is no element,
    * the variable is never set, and the hero is a full viewport again.
    */
-  React.useEffect(() => {
-    const banner = document.querySelector("[data-site-banner]");
-    if (!(banner instanceof HTMLElement)) return;
-
-    const root = document.documentElement;
-
-    const apply = () => {
-      root.style.setProperty("--banner-offset", `${banner.getBoundingClientRect().height}px`);
-    };
-
-    apply();
-
-    const observer = new ResizeObserver(apply);
-    observer.observe(banner);
-
-    return () => {
-      observer.disconnect();
-      root.style.removeProperty("--banner-offset");
-    };
-  }, []);
+  useBannerOffset();
 
   /* ---------------------------------------------------------------------- */
   /* Entrance                                                                */

@@ -3,7 +3,13 @@
 import { useMemo } from "react";
 import { useReducedMotion } from "framer-motion";
 import { useMotionTier } from "@/hooks/useMotionTier";
-import type { AuthNotice, AuthView, AuthVisualState, VaultPhase } from "../lib/auth-types";
+import type {
+  AuthNotice,
+  AuthStatusKey,
+  AuthView,
+  AuthVisualState,
+  VaultPhase
+} from "../lib/auth-types";
 import {
   resolveVisualState,
   sceneShowsVault,
@@ -22,12 +28,10 @@ type Args = {
   accountCreated?: boolean;
 };
 
-type StatusKey = "waiting" | "verified" | "locked" | "open" | "idle";
-
 type Result = {
   visualState: AuthVisualState;
   vaultPhase: VaultPhase;
-  status: StatusKey;
+  status: AuthStatusKey;
   /** True when the vault mechanism is the subject of the scene. */
   showsVault: boolean;
   /** False for reduced-motion users and low-power devices. */

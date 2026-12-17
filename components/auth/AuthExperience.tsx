@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { CheckCircle2 } from "lucide-react";
+import { useBannerOffset } from "@/hooks/useBannerOffset";
 import { AuthLayout } from "./AuthLayout";
 import { AuthOutcome } from "./AuthOutcome";
 import { AuthScenePanel } from "./AuthScenePanel";
@@ -57,6 +58,11 @@ export function AuthExperience({
   const [pendingEmail, setPendingEmail] = useState<string | null>(initialEmail);
   const [accountCreated, setAccountCreated] = useState(false);
 
+  // The auth composition fills exactly one viewport, minus whatever the site
+  // announcement banner is taking above it — otherwise the scene's foot is
+  // pushed under the fold on every screen that shows the banner.
+  useBannerOffset();
+
   // A confirmed session only opens the vault on the screen that is about
   // verification. On the reset screen a session is a prerequisite, not a result.
   const isVerifiedView = Boolean(sessionUser) && view === "verification-pending";
@@ -72,9 +78,9 @@ export function AuthExperience({
   const copy = useMemo(() => {
     if (view === "verification-pending" && sessionUser) {
       return {
-        eyebrow: "Verified",
-        headline: "You're in!",
-        support: "Your ScholarMind account is verified. Welcome to your learning world."
+        eyebrow: "Signed in",
+        headline: sessionUser.firstName ? `Welcome, ${sessionUser.firstName}.` : "You're in.",
+        support: "Your email is confirmed. Your learning world is open."
       };
     }
     return PANEL_COPY[view];
@@ -136,8 +142,8 @@ export function AuthExperience({
           return (
             <AuthOutcome
               tone="mint"
-              title="Your password has been updated."
-              copy="The new key is fitted and the security mechanism has reset. Your account is ready when you are."
+              title="New password saved"
+              copy="Your old password no longer works. Use the new one the next time you sign in on another device."
               statusLabel="Password updated"
               actionLabel="Return to ScholarMind"
               actionHref={nextPath}
@@ -159,9 +165,7 @@ export function AuthExperience({
 
       case "verification-pending":
         if (sessionUser) {
-          return (
-            <VerificationSuccess destination={nextPath} firstName={sessionUser.firstName} />
-          );
+          return <VerificationSuccess destination={nextPath} />;
         }
         if (!pendingEmail) {
           return (

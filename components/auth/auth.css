@@ -32,7 +32,12 @@
   --paper-danger: #a83f33;
 
   position: relative;
-  min-height: 100svh;
+  /*
+   * One viewport, minus the site announcement banner that streams in above the
+   * page (measured by `useBannerOffset`). With no banner the fallback is 0 and
+   * this is the same 100svh it always was.
+   */
+  min-height: calc(100svh - var(--banner-offset, 0px));
   background: var(--scene-ink);
   color: var(--paper-ink);
   font-family: var(--font-body), Inter, system-ui, sans-serif;
@@ -43,12 +48,47 @@
 .auth-split {
   display: grid;
   grid-template-columns: 1fr;
-  min-height: 100svh;
+  min-height: calc(100svh - var(--banner-offset, 0px));
 }
 
 @media (min-width: 1024px) {
   .auth-split {
     grid-template-columns: 45fr 55fr;
+    /*
+     * At desktop the composition is exactly one viewport high: the gate never
+     * moves away, and the form panel scrolls inside itself when a view is
+     * taller than the screen — sign-up with the password meter is the common
+     * case. Without this the whole page scrolled and the scene's statement,
+     * pinned to the foot of the scene, was pushed below the fold.
+     */
+    height: calc(100svh - var(--banner-offset, 0px));
+  }
+
+  .auth-scene {
+    height: 100%;
+  }
+
+  .auth-panel {
+    height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* The page scrollbar is styled for ink; the panel is ivory, so it gets its
+       own thumb — a pale one would be invisible on paper. */
+    scrollbar-width: thin;
+    scrollbar-color: rgba(24, 33, 42, 0.22) transparent;
+  }
+
+  .auth-panel::-webkit-scrollbar {
+    width: 8px;
+  }
+
+  .auth-panel::-webkit-scrollbar-thumb {
+    background: rgba(24, 33, 42, 0.18);
+    border-radius: 999px;
+  }
+
+  .auth-panel::-webkit-scrollbar-thumb:hover {
+    background: rgba(24, 33, 42, 0.3);
   }
 }
 
@@ -313,7 +353,16 @@
   line-height: 1.55;
   color: var(--paper-soft);
 }
-/* ---- Top bar (logo left, back-home right) ----------------------------- */
+
+/*
+ * The first control after the heading block gets the same breath of space in
+ * every view — a Google button, a form, a status chip or a confirmation card.
+ * Views that set their own top margin later in this file still win, so the
+ * forms keep their slightly larger lead-in.
+ */
+.auth-panel__support + * {
+  margin-top: 1.5rem;
+}
 
 .auth-topbar {
   position: relative;
@@ -791,6 +840,11 @@
 }
 
 .pw__fill {
+  /*
+   * A <span> is inline by default, and width/height/transform do not apply to
+   * inline boxes — without this the segments stayed empty at any score.
+   */
+  display: block;
   height: 100%;
   width: 100%;
   border-radius: 2px;
@@ -1147,6 +1201,15 @@ a.auth-submit {
   border-radius: 8px;
 }
 
+/*
+ * Inputs live inside `.auth-shell`, which already draws the focus state — an
+ * amber border plus a 3px halo. The generic ring above would add a second
+ * outline inside the shell, so it is removed for the input itself.
+ */
+.auth-page .auth-input:focus-visible {
+  outline: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .auth-spin {
     animation: none;
@@ -1176,6 +1239,21 @@ html[data-motion="off"] .auth-spin {
   pointer-events: none;
   /* The leaves cover the page completely; nothing behind may bleed through. */
   background: transparent;
+  /*
+   * Failsafe. The curtain is server-rendered, so if the bundle never arrives —
+   * a slow connection, a script error, JavaScript disabled — it must still
+   * lift. A pure-CSS animation hides it a beat after React's own ceiling has
+   * passed. When React is running it has already unmounted this node long
+   * before the animation fires.
+   */
+  animation: entry-lift 10ms linear 2.4s forwards;
+}
+
+@keyframes entry-lift {
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
 }
 
 .entry__leaf {
