@@ -86,6 +86,7 @@ import {
 } from "@/lib/ai/research-intent";
 import { defaultExamGeneratorWeeklyLimit, defaultFreePreviewDailyLimit } from "@/lib/ai/preview";
 import { defaultUserPreferences } from "@/lib/preferences/defaults";
+import { recordLearningActivity } from "@/lib/learning/client";
 import { buildStudyContext } from "@/lib/ai/source-context";
 import { onboardingSummary, type OnboardingRecord } from "@/lib/onboarding-profile";
 import { parseFlashcards } from "@/lib/ai/parse";
@@ -1054,6 +1055,32 @@ export function StudyWorkspace({
     router.replace(nextQuery ? `${pathname}?${nextQuery}` : pathname, { scroll: false });
   }, [pathname, router, searchParams]);
 
+  // Deep links from the dashboard learning world: `/studio?tab=tools&tool=quiz`
+  // opens the real workspace tab/tool, then drops the params so a reload is neutral.
+  useEffect(() => {
+    const requestedTab = searchParams.get("tab");
+    const requestedTool = searchParams.get("tool");
+    if (!requestedTab && !requestedTool) return;
+
+    if (requestedTab === "files" || requestedTab === "chat" || requestedTab === "tools") {
+      setTab(requestedTab);
+    }
+
+    if (requestedTool && actionButtons.some((item) => item.key === requestedTool)) {
+      // The explicit deep link wins over the remembered default tool.
+      defaultToolAppliedRef.current = true;
+      const nextAction = requestedTool as AIAction;
+      setActiveAction(nextAction);
+      setToolDraft(createToolDraft(nextAction));
+    }
+
+    const nextParams = new URLSearchParams(searchParams.toString());
+    nextParams.delete("tab");
+    nextParams.delete("tool");
+    const nextQuery = nextParams.toString();
+    router.replace(nextQuery ? `${pathname}?${nextQuery}` : pathname, { scroll: false });
+  }, [pathname, router, searchParams]);
+
   const activeWorkspaceDynamicTab = useMemo(
     () => workspaceTabs.find((item) => item.id === workspaceTab) ?? null,
     [workspaceTab, workspaceTabs]
@@ -1966,6 +1993,10 @@ export function StudyWorkspace({
           setBreakPopupOpen(false);
           playSoftPing("done");
           setStatusNote("Study timer complete.");
+          recordLearningActivity("focus_session_completed", {
+            sessionId: activeSessionId,
+            metadata: { minutes: Math.max(1, Math.round(timerMinutes)) }
+          });
           return 0;
         }
 
@@ -2246,6 +2277,7 @@ export function StudyWorkspace({
               ...metrics,
               flashcardsFlipped: metrics.flashcardsFlipped + 1
             }));
+            recordLearningActivity("flashcard_flipped", { sessionId: activeSessionId });
             return { ...current, [toolCardIndex]: true };
           }
 
@@ -4281,6 +4313,10 @@ ${visualScreenContext}` : ""
                       quizCorrect: current.quizCorrect + (nextResult.isCorrect ? 1 : 0),
                       recentQuizResults: [nextResult, ...current.recentQuizResults].slice(0, 12)
                     }));
+                    recordLearningActivity("quiz_answer_checked", {
+                      sessionId: activeSessionId,
+                      metadata: { correct: nextResult.isCorrect }
+                    });
                   }
                   setRevealedQuiz((current) => ({ ...current, [currentIndex]: !isOpen }));
                 }}
@@ -4355,6 +4391,7 @@ ${visualScreenContext}` : ""
                   ...current,
                   flashcardsFlipped: current.flashcardsFlipped + 1
                 }));
+                recordLearningActivity("flashcard_flipped", { sessionId: activeSessionId });
               }
               setRevealedFlashcards((current) => ({ ...current, [currentIndex]: !isOpen }));
             }}
@@ -4366,6 +4403,7 @@ ${visualScreenContext}` : ""
                     ...current,
                     flashcardsFlipped: current.flashcardsFlipped + 1
                   }));
+                  recordLearningActivity("flashcard_flipped", { sessionId: activeSessionId });
                 }
                 setRevealedFlashcards((current) => ({ ...current, [currentIndex]: !isOpen }));
               }

@@ -6,7 +6,7 @@ import { Clock, ExternalLink, LoaderCircle, MailCheck, RefreshCw } from "lucide-
 import { AuthNoticeBox } from "./AuthNotice";
 import { useAuthClient } from "./hooks/useAuthClient";
 import { useResendCooldown } from "./hooks/useResendCooldown";
-import { withAuthTimeout } from "./lib/auth-requests";
+import { normalizeEmail, withAuthTimeout } from "./lib/auth-requests";
 import { buildCallbackUrl, VERIFICATION_SUCCESS_PATH } from "./lib/auth-view-routes";
 import { getWebmailInbox, spamFolderHint } from "./lib/mailbox";
 import { getAuthErrorMessage, logAuthFailure } from "@/lib/auth/error-messages";
@@ -61,7 +61,7 @@ export function VerificationPending({ email, notice, allowMotion, onChangeEmail 
       const { error } = await withAuthTimeout(
         supabase.auth.resend({
           type: "signup",
-          email,
+          email: normalizeEmail(email),
           options: {
             emailRedirectTo: buildCallbackUrl(window.location.origin, VERIFICATION_SUCCESS_PATH)
           }

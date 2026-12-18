@@ -1,11 +1,18 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { getUserSessions } from "@/lib/db/queries";
-import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
-import { DashboardOverview } from "@/components/dashboard/DashboardOverview";
-import { ReviewSummaryCard } from "@/components/dashboard/ReviewSummaryCard";
-import { FocusMusicDock } from "@/components/dashboard/FocusMusicDock";
-import { loadReviewStats, type ReviewStats } from "@/lib/reviews/queries";
+import { loadLearningOverview } from "@/lib/learning/analytics";
+import { greetingForNow } from "@/lib/learning/greeting";
+import { getOnboardingForUser } from "@/lib/onboarding";
+import { DashboardExperience } from "@/components/dashboard/DashboardExperience";
+
+export const metadata: Metadata = {
+  title: "Dashboard",
+  description: "Your ScholarMind learning world, study statistics and recent studios.",
+  robots: { index: false, follow: false }
+};
+
+export const dynamic = "force-dynamic";
 
 export default async function DashboardPage() {
   const supabase = await createClient();
@@ -14,42 +21,40 @@ export default async function DashboardPage() {
   } = await supabase.auth.getUser();
   if (!user) redirect("/auth");
 
-  const [sessions, fileCountResponse] = await Promise.all([
-    getUserSessions(user.id, supabase),
-    supabase.from("study_files").select("*", { count: "exact", head: true }).eq("user_id", user.id)
-  ]);
-  const fileCount = fileCountResponse.count ?? 0;
+  const onboarding = await getOnboardingForUser(user.id, supabase);
 
   /*
-   * Revision is real, stored data — or it is absent. If the spaced-repetition
-   * migration has not been applied yet, the dashboard must still load, so the
-   * failure is swallowed here and the card simply does not appear. No streak or
-   * due count is ever invented to fill the space.
+   * A student who has not finished the study profile goes through the
+   * first-run experience, which plays the introduction and the showcase before
+   * the offline questionnaire. This is the gate that stops a new account
+   * landing on a half-empty dashboard.
    */
-  let reviewStats: ReviewStats | null = null;
-  try {
-    reviewStats = await loadReviewStats(supabase, user.id);
-  } catch {
-    reviewStats = null;
+  if (!onboarding?.completed_at) {
+    redirect("/onboarding");
   }
 
+  const overview = await loadLearningOverview(supabase, user.id);
+
+  const rawFirstName = user.user_metadata?.first_name;
+  const firstName =
+    typeof rawFirstName === "string" && rawFirstName.trim() ? rawFirstName.trim() : undefined;
+
+  /*
+   * `first_launch_completed_at === null` means the account exists and has a
+   * completed profile, but has not seen the one-time dashboard opening yet.
+   * If the column is missing (migration not applied) the value is `undefined`,
+   * which is treated as already introduced so existing accounts are never
+   * forced through the sequence.
+   */
+  const firstLaunch = onboarding.first_launch_completed_at === null;
+
   return (
-    <>
-      <DashboardHeader
-        email={user.email}
-        firstName={typeof user.user_metadata?.first_name === "string" ? user.user_metadata.first_name : undefined}
-      />
-      <DashboardOverview
-        sessions={sessions.map((s) => ({ id: s.id, title: s.title, created_at: s.created_at }))}
-        fileCount={fileCount}
-        firstName={
-          typeof user.user_metadata?.first_name === "string" && user.user_metadata.first_name.trim()
-            ? user.user_metadata.first_name.trim()
-            : undefined
-        }
-        reviewSummary={reviewStats ? <ReviewSummaryCard stats={reviewStats} /> : null}
-      />
-      <FocusMusicDock />
-    </>
+    <DashboardExperience
+      email={user.email}
+      firstName={firstName}
+      greeting={greetingForNow()}
+      overview={overview}
+      firstLaunch={firstLaunch}
+    />
   );
 }

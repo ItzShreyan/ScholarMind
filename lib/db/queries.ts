@@ -55,12 +55,16 @@ export async function getUserPreferences(userId?: string, existingClient?: AppSu
     .eq("user_id", resolvedUserId)
     .maybeSingle();
 
+  const weeklyGoalRaw = (data as { weekly_goal_minutes?: number | null } | null)?.weekly_goal_minutes;
+
   return {
     theme: data?.theme === "light" ? "light" : "dark",
     playfulMotion: data?.playful_motion ?? defaultUserPreferences.playfulMotion,
     rememberLastStudio: data?.remember_last_studio ?? defaultUserPreferences.rememberLastStudio,
     lastStudioId: data?.last_studio_id ?? defaultUserPreferences.lastStudioId,
-    defaultTool: data?.default_tool ?? defaultUserPreferences.defaultTool
+    defaultTool: data?.default_tool ?? defaultUserPreferences.defaultTool,
+    weeklyGoalMinutes:
+      typeof weeklyGoalRaw === "number" && Number.isFinite(weeklyGoalRaw) && weeklyGoalRaw > 0 ? weeklyGoalRaw : null
   };
 }
 

@@ -32,12 +32,24 @@ export function withAuthTimeout<T>(
   });
 }
 
-/** Basic shape check only — the provider remains the authority on validity. */
+/**
+ * Basic shape check only — the provider remains the authority on validity.
+ *
+ * Checked against the *canonical* form, so a Gmail plus-tag cannot make an
+ * otherwise invalid address look plausible.
+ */
 export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export function normalizeEmail(email: string): string {
-  return email.trim().toLowerCase();
-}
+/**
+ * Canonicalise an address for every scholarMind-controlled flow.
+ *
+ * Lives in `lib/auth/email.ts` so server-side callers and the sign-up,
+ * sign-in, recovery and resend forms all apply exactly the same rule:
+ * trim, lowercase, and for Gmail/Googlemail only, drop a non-empty plus-tag.
+ */
+import { normalizeEmail } from "@/lib/auth/email";
+
+export { canonicalizeEmail, normalizeEmail, hasStrippablePlusTag, emailDomainLabel } from "@/lib/auth/email";
 
 /** True when the address is worth sending to Supabase at all. */
 export function isPlausibleEmail(email: string): boolean {
@@ -45,19 +57,12 @@ export function isPlausibleEmail(email: string): boolean {
 }
 
 /**
- * A short, human-readable version of an address for confirmation screens.
+ * The address shown on confirmation screens.
  *
- * Deliberately not masked: the student is being asked to go to this mailbox, so
- * showing a partial address would make it harder, not safer. Nothing extra is
- * revealed that the student did not just type.
+ * Shows the canonical form the email is actually sent to, because that is the
+ * mailbox the student has to open. Deliberately not masked: nothing is revealed
+ * that the student did not just type.
  */
 export function displayEmail(email: string): string {
   return normalizeEmail(email);
-}
-
-/** "…@gmail.com" — used in copy where the full address is already nearby. */
-export function emailDomainLabel(email: string): string {
-  const at = email.lastIndexOf("@");
-  if (at < 0) return "";
-  return email.slice(at + 1).trim();
 }

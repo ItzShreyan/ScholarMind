@@ -14,7 +14,8 @@ const schema = z.object({
   ),
   defaultTool: z
     .enum(["summary", "flashcards", "quiz", "notes", "exam", "insights", "hard_mode", "study_plan", "concepts"])
-    .optional()
+    .optional(),
+  weeklyGoalMinutes: z.number().int().min(5).max(10080).nullable().optional()
 });
 
 export async function GET() {
@@ -33,13 +34,16 @@ export async function GET() {
 
     if (error) throw error;
 
+    const weeklyGoal = (data as { weekly_goal_minutes?: number | null } | null)?.weekly_goal_minutes;
+
     return NextResponse.json({
       ...defaultUserPreferences,
       theme: data?.theme === "light" ? "light" : defaultUserPreferences.theme,
       playfulMotion: data?.playful_motion ?? defaultUserPreferences.playfulMotion,
       rememberLastStudio: data?.remember_last_studio ?? defaultUserPreferences.rememberLastStudio,
       lastStudioId: data?.last_studio_id ?? defaultUserPreferences.lastStudioId,
-      defaultTool: data?.default_tool ?? defaultUserPreferences.defaultTool
+      defaultTool: data?.default_tool ?? defaultUserPreferences.defaultTool,
+      weeklyGoalMinutes: typeof weeklyGoal === "number" && weeklyGoal > 0 ? weeklyGoal : null
     });
   } catch (error) {
     return NextResponse.json(
@@ -65,25 +69,44 @@ export async function PATCH(req: Request) {
       remember_last_studio: body.rememberLastStudio,
       last_studio_id: body.lastStudioId,
       default_tool: body.defaultTool,
+      weekly_goal_minutes: body.weeklyGoalMinutes,
       updated_at: new Date().toISOString()
     };
 
     const filteredPayload = Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined));
 
-    const { data, error } = await supabase
-      .from("study_user_preferences")
-      .upsert(filteredPayload, { onConflict: "user_id" })
-      .select("*")
-      .single();
+    const runUpsert = async (values: Record<string, unknown>) => {
+      const { data, error } = await supabase
+        .from("study_user_preferences")
+        .upsert(values, { onConflict: "user_id" })
+        .select("*")
+        .single();
+      return { data, error };
+    };
+
+    let { data, error } = await runUpsert(filteredPayload);
+
+    // If the learning-world migration has not been applied yet, the weekly goal
+    // column does not exist. Saving the rest of the preferences must still work.
+    if (error && "weekly_goal_minutes" in filteredPayload && /weekly_goal_minutes/i.test(error.message || "")) {
+      const withoutGoal = { ...filteredPayload };
+      delete withoutGoal.weekly_goal_minutes;
+      const retry = await runUpsert(withoutGoal);
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) throw error;
+
+    const storedGoal = (data as { weekly_goal_minutes?: number | null } | null)?.weekly_goal_minutes;
 
     return NextResponse.json({
       theme: data.theme === "light" ? "light" : defaultUserPreferences.theme,
       playfulMotion: data.playful_motion ?? defaultUserPreferences.playfulMotion,
       rememberLastStudio: data.remember_last_studio ?? defaultUserPreferences.rememberLastStudio,
       lastStudioId: data.last_studio_id ?? defaultUserPreferences.lastStudioId,
-      defaultTool: data.default_tool ?? defaultUserPreferences.defaultTool
+      defaultTool: data.default_tool ?? defaultUserPreferences.defaultTool,
+      weeklyGoalMinutes: typeof storedGoal === "number" && storedGoal > 0 ? storedGoal : null
     });
   } catch (error) {
     return NextResponse.json(

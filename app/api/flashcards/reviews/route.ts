@@ -91,6 +91,20 @@ export async function POST(req: Request) {
       grade: body.grade
     });
 
+    // The review schedule already holds this fact for the card; the activity log
+    // records that it happened *today* so the dashboard's seven-day chart is a
+    // real count rather than an inference from "last reviewed" timestamps.
+    try {
+      await supabase.from("study_learning_activity").insert({
+        user_id: user.id,
+        session_id: null,
+        activity_type: "flashcard_reviewed",
+        metadata: { action: body.grade }
+      });
+    } catch {
+      // Optional analytics table: a missing migration must not block reviews.
+    }
+
     const stats = await loadReviewStats(supabase, user.id);
 
     return NextResponse.json({ graded, stats });
