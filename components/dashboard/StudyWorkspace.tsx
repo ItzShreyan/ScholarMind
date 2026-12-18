@@ -1,6 +1,6 @@
 "use client";
 
-import { DragEvent as ReactDragEvent, KeyboardEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DragEvent as ReactDragEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Brain,
@@ -29,7 +29,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  SendHorizonal,
   Timer,
   Trash2,
   Upload,
@@ -70,8 +69,16 @@ import { fireConfetti } from "@/lib/confetti";
 import { SecurityBadge } from "@/components/common/SecurityBadge";
 import { Button } from "@/components/ui/Button";
 import { CHAT_MODELS, normalizeModelChoice, type ChatModelChoice } from "@/lib/ai/models";
-import { ModelSelector } from "@/components/dashboard/ModelSelector";
-import { LearningModeSelector } from "@/components/dashboard/LearningModeSelector";
+import { StudioComposer } from "@/components/dashboard/studio/StudioComposer";
+import { StudioGenerationQueue } from "@/components/dashboard/studio/StudioGenerationQueue";
+import { useStudioGenerationJobs } from "@/hooks/studio/useStudioGenerationJobs";
+import type { GenerationJob } from "@/lib/generation-jobs/jobs";
+import { buildSelectedContextBlock, clampSelectedText, type SelectedTextContext } from "@/lib/studio/composer";
+import {
+  uploadFilesInQueue,
+  type UploadFileResult,
+  type UploadItemStatus
+} from "@/lib/studio/upload-queue";
 import {
   DEFAULT_LEARNING_MODE,
   normalizeLearningMode,
@@ -199,6 +206,9 @@ const toolTones: Record<AIAction, string> = {
 };
 
 
+/** Monotonic key for upload queue items (two same-name files stay distinct). */
+let uploadKeySeq = 0;
+
 function sanitizeFileBaseName(value: string) {
   return value
     .toLowerCase()
@@ -257,8 +267,21 @@ export function StudyWorkspace({
   const [fetchingFiles, setFetchingFiles] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [fileProgressItems, setFileProgressItems] = useState<
-    Array<{ name: string; progress: number; status: "pending" | "uploading" | "completed" | "error"; error?: string }>
+    Array<{
+      key: string;
+      name: string;
+      progress: number;
+      status: UploadItemStatus;
+      stage?: string;
+      error?: string;
+    }>
   >([]);
+  /** Per-file outcomes of the last batch — used for retry buttons and summaries. */
+  const [fileProgressResults, setFileProgressResults] = useState<UploadFileResult[]>([]);
+  /** Aborts the current upload batch; a file mid-transfer stops cleanly. */
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  /** Original File objects, kept so a failed file can be retried without re-picking. */
+  const uploadFilesByKeyRef = useRef<Map<string, File>>(new Map());
   const [activeAction, setActiveAction] = useState<AIAction>("summary");
   const [toolDraft, setToolDraft] = useState<ToolDraft>(createToolDraft("summary"));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -369,8 +392,18 @@ export function StudyWorkspace({
     error: ""
   });
   const [, setDragDepth] = useState(0);
-  const [askAIPopup, setAskAIPopup] = useState<{ text: string; x: number; y: number } | null>(null);
+  const [askAIPopup, setAskAIPopup] = useState<{
+    text: string;
+    x: number;
+    y: number;
+    surrounding: string;
+    from: "workspace" | "chat";
+    /** Whether the toolbar sits above or below the selection. */
+    placement?: "above" | "below";
+  } | null>(null);
   const [selectedEditorText, setSelectedEditorText] = useState("");
+  /** A passage attached to the composer; staged, not auto-submitted. */
+  const [selectedContext, setSelectedContext] = useState<SelectedTextContext | null>(null);
   const [showQuizResults, setShowQuizResults] = useState(false);
   /** Pro / Flash / Auto. Persisted locally; the server resolves it finally. */
   const [modelChoice, setModelChoice] = useState<ChatModelChoice>("auto");
@@ -387,23 +420,14 @@ export function StudyWorkspace({
    * search that did not actually run.
    */
   const [chatResearchStage, setChatResearchStage] = useState<string | null>(null);
+  const generationJobs = useStudioGenerationJobs(activeSessionId);
+  const { createJob: createGenerationJob, retryJob: retryGenerationJob, cancelJob: cancelGenerationJob } = generationJobs;
 
   // On mobile the workspace and chat are mutually exclusive tabs. On desktop the
   // two panels are visible together, which is the only state where a selection
   // can be sent without moving the student away from the workspace.
-  const isAIChatOpenAndVisible = isDesktopViewport && !workspaceFullscreen && !chatFullscreen;
-  const isMobileAIChatTabActive = !isDesktopViewport && tab === "tools";
-  const canAskAIAboutSelection =
-    selectedEditorText.length > 0 && (isAIChatOpenAndVisible || isMobileAIChatTabActive);
-  const askAIDisabledReason = !selectedEditorText.length
-    ? "Select text in the Studio Workspace first."
-    : isDesktopViewport
-      ? !isAIChatOpenAndVisible
-        ? "Keep AI Chat open beside the Studio Workspace to ask about this selection."
-        : ""
-      : !isMobileAIChatTabActive
-        ? "Open the AI Chat tab to ask about selected text."
-        : "";
+  const canAskAIAboutSelection = selectedEditorText.length > 0;
+  const askAIDisabledReason = !selectedEditorText.length ? "Select text in the Studio Workspace first." : "";
 
   /**
    * One place for failures.
@@ -466,10 +490,24 @@ export function StudyWorkspace({
     const isSelectionEndpointIn = (root: HTMLElement | null, node: Node | null) =>
       Boolean(root && node && root.contains(node));
 
-    const handleSelection = () => {
+    const isInsideActionPopup = (target: EventTarget | null) =>
+      target instanceof Node && Boolean(askAIPopupRef.current?.contains(target));
+
+    let selectionFrame = 0;
+
+    /**
+     * Read the current selection and offer the Ask AI action.
+     *
+     * `clearWhenCollapsed` is false for the passive listeners used on touch
+     * devices (`selectionchange` / `touchend`): the selection briefly collapses
+     * while a handle is being dragged, and clearing there would dismiss the
+     * toolbar the student is still positioning. Mouse and keyboard events still
+     * clear, as before.
+     */
+    const handleSelection = (clearWhenCollapsed = true) => {
       const selection = window.getSelection();
       if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
-        clearSelectionContext();
+        if (clearWhenCollapsed) clearSelectionContext();
         return;
       }
 
@@ -486,46 +524,91 @@ export function StudyWorkspace({
       const canUseChatSelection = isDesktopViewport || tab === "tools";
 
       if ((!isSelectionInWorkspace || !canUseWorkspaceSelection) && (!isSelectionInChat || !canUseChatSelection)) {
-        clearSelectionContext();
+        if (clearWhenCollapsed) clearSelectionContext();
         return;
       }
 
       const text = selection.toString().trim();
       if (!text.length) {
-        clearSelectionContext();
+        if (clearWhenCollapsed) clearSelectionContext();
         return;
       }
       const rect = range.getBoundingClientRect();
 
       // Do not show popup if selection is hidden/zero-sized
       if (rect.width === 0 || rect.height === 0) {
-        clearSelectionContext();
+        if (clearWhenCollapsed) clearSelectionContext();
         return;
       }
+
+      // Capture the surrounding block so the AI can interpret a short
+      // selection in context, without showing it in the attachment box.
+      const anchorElement =
+        range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.commonAncestorContainer as HTMLElement)
+          : range.commonAncestorContainer.parentElement;
+      const block = anchorElement?.closest("p, li, td, th, blockquote, article, section, div") as HTMLElement | null;
+      const surrounding = clampSelectedText(block?.innerText ?? "");
+
+      // Keep the toolbar on-screen: clamp horizontally, and flip below the
+      // selection when there is no room above it (common on phones), so the
+      // action never covers the passage the student just selected.
+      const nearTop = rect.top < 72;
+      const halfWidth = 90;
+      const viewportWidth = window.innerWidth || 360;
 
       setSelectedEditorText(text);
       setAskAIPopup({
         text,
-        x: rect.left + rect.width / 2,
-        y: Math.max(10, rect.top - 46)
+        x: Math.min(Math.max(rect.left + rect.width / 2, halfWidth), Math.max(halfWidth, viewportWidth - halfWidth)),
+        y: nearTop ? rect.bottom + 12 : Math.max(10, rect.top - 46),
+        surrounding: surrounding.length > text.length ? surrounding : "",
+        from: isSelectionInWorkspace ? "workspace" : "chat",
+        placement: nearTop ? "below" : "above"
       });
     };
 
+    const handleMouseOrKey = () => handleSelection(true);
     const handleMouseDown = (event: MouseEvent) => {
       // The old global dismissal ran before the button's click event, so Ask AI
       // could never submit the selected text.
-      if (event.target instanceof Node && askAIPopupRef.current?.contains(event.target)) return;
+      if (isInsideActionPopup(event.target)) return;
       clearSelectionContext();
     };
 
-    document.addEventListener("mouseup", handleSelection);
-    document.addEventListener("keyup", handleSelection);
+    // Touch devices select by dragging handles, which fires `selectionchange`
+    // and `touchend` rather than mouseup. Coalesce bursts of selectionchange
+    // into one frame so handle dragging stays smooth.
+    const handleSelectionChange = () => {
+      window.cancelAnimationFrame(selectionFrame);
+      selectionFrame = window.requestAnimationFrame(() => handleSelection(false));
+    };
+    const handleTouchEnd = (event: TouchEvent) => {
+      if (isInsideActionPopup(event.target)) return;
+      handleSelectionChange();
+    };
+    const handleTouchStart = (event: TouchEvent) => {
+      if (isInsideActionPopup(event.target)) return;
+      // A tap outside the toolbar dismisses it; dragging a handle re-anchors it
+      // on the next selectionchange frame.
+      clearSelectionContext();
+    };
+
+    document.addEventListener("mouseup", handleMouseOrKey);
+    document.addEventListener("keyup", handleMouseOrKey);
     document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("selectionchange", handleSelectionChange);
+    document.addEventListener("touchend", handleTouchEnd, { passive: true });
+    document.addEventListener("touchstart", handleTouchStart, { passive: true });
 
     return () => {
-      document.removeEventListener("mouseup", handleSelection);
-      document.removeEventListener("keyup", handleSelection);
+      window.cancelAnimationFrame(selectionFrame);
+      document.removeEventListener("mouseup", handleMouseOrKey);
+      document.removeEventListener("keyup", handleMouseOrKey);
       document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("selectionchange", handleSelectionChange);
+      document.removeEventListener("touchend", handleTouchEnd);
+      document.removeEventListener("touchstart", handleTouchStart);
     };
   }, [isDesktopViewport, tab]);
 
@@ -2427,6 +2510,142 @@ export function StudyWorkspace({
     return createStudio("Untitled Studio");
   };
 
+  // Overall progress is the average of the real per-file progress — never a
+  // timer. Settled items count as 100 so the bar does not slide backwards.
+  useEffect(() => {
+    if (!fileProgressItems.length) return;
+    const total = fileProgressItems.reduce((sum, item) => {
+      const settled =
+        item.status === "completed" ||
+        item.status === "attention" ||
+        item.status === "error" ||
+        item.status === "cancelled";
+      return sum + (settled ? 100 : item.progress);
+    }, 0);
+    setUploadProgress(Math.round(total / fileProgressItems.length));
+  }, [fileProgressItems]);
+
+  /**
+   * Upload a set of files: store each, then show extraction as its own stage.
+   *
+   * One file per request (see lib/studio/upload-queue.ts) so a single bad file
+   * never fails the rest. Each item shows real byte progress, then the
+   * post-upload stages; outcomes are kept so a failed file can be retried
+   * without picking it again.
+   */
+  const runUploadBatch = async (
+    entries: Array<{ key: string; file: File }>,
+    sessionId: string
+  ) => {
+    if (!entries.length) return;
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
+    for (const entry of entries) {
+      uploadFilesByKeyRef.current.set(entry.key, entry.file);
+    }
+
+    setUploading(true);
+    setStatusNote("");
+    setSourceModalError("");
+    setFileProgressItems((current) => {
+      const next = current.slice();
+      for (const entry of entries) {
+        const index = next.findIndex((item) => item.key === entry.key);
+        const fresh = {
+          key: entry.key,
+          name: entry.file.name,
+          progress: 0,
+          status: "pending" as UploadItemStatus,
+          stage: "Queued",
+          error: undefined
+        };
+        if (index >= 0) next[index] = fresh;
+        else next.push(fresh);
+      }
+      return next;
+    });
+
+    const keyOf = (file: File) => entries.find((entry) => entry.file === file)?.key ?? file.name;
+
+    try {
+      const outcome = await uploadFilesInQueue({
+        files: entries.map((entry) => entry.file),
+        sessionId,
+        signal: controller.signal,
+        keyOf,
+        onItem: (key, patch) => {
+          setFileProgressItems((current) =>
+            current.map((item) => (item.key === key ? { ...item, ...patch } : item))
+          );
+        }
+      });
+
+      setFileProgressResults((current) => {
+        const others = current.filter((result) => !entries.some((entry) => entry.key === result.key));
+        return [...others, ...outcome.results];
+      });
+
+      let nextFiles = filesBySession[sessionId] ?? [];
+      if (outcome.files.length) nextFiles = outcome.files as FileItem[];
+
+      if (!nextFiles.length) {
+        const refreshResponse = await fetch(`/api/sessions?sessionId=${sessionId}`);
+        const refreshJson = await readJsonResponse(refreshResponse);
+        if (refreshResponse.ok && Array.isArray(refreshJson.files)) {
+          nextFiles = refreshJson.files as FileItem[];
+        }
+      }
+      if (nextFiles.length) {
+        setFilesBySession((current) => ({ ...current, [sessionId]: nextFiles }));
+      }
+
+      const counts = {
+        completed: outcome.results.filter((result) => result.status === "completed").length,
+        attention: outcome.results.filter((result) => result.status === "attention").length,
+        error: outcome.results.filter((result) => result.status === "error").length,
+        cancelled: outcome.results.filter((result) => result.status === "cancelled").length
+      };
+      const savedCount = counts.completed + counts.attention;
+
+      if (savedCount > 0) {
+        const parts = [`${savedCount} file(s) saved.`];
+        if (counts.attention) parts.push(`${counts.attention} saved, but its text could not be extracted yet.`);
+        if (counts.error) parts.push(`${counts.error} failed — retry below.`);
+        if (counts.cancelled) parts.push(`${counts.cancelled} cancelled.`);
+        if (outcome.warnings.length) parts.push(outcome.warnings[0]);
+        setStatusNote(parts.join(" ").trim());
+        autoSwitchTab("tools");
+        if (counts.error === 0 && counts.attention === 0 && counts.cancelled === 0) {
+          setSourceModalOpen(false);
+        }
+      } else if (counts.cancelled) {
+        setStatusNote("Upload cancelled. Files already stored are still in your studio.");
+      } else if (counts.error) {
+        setStatusNote(outcome.rejected[0]?.reason || "The upload did not complete. Retry the file below.");
+      }
+
+      if (counts.error > 0 || counts.attention > 0) {
+        setSourceModalError(
+          counts.error
+            ? "Some files failed to upload. Retry them individually — the others are saved."
+            : "Some files uploaded, but their text could not be extracted. Retry or reupload a clearer copy."
+        );
+      }
+    } catch (error) {
+      const message = formatSupabaseSetupError((error as Error).message || "Upload failed.");
+      reportError(message, {
+        description: "Check the file type and size, then try adding it again."
+      });
+      setSourceModalError(message);
+    } finally {
+      uploadAbortRef.current = null;
+      window.setTimeout(() => {
+        setUploading(false);
+      }, 360);
+    }
+  };
+
   const uploadFiles = async (incoming: FileList | File[] | null) => {
     const filesToUpload = incoming ? Array.from(incoming) : [];
     if (!filesToUpload.length) {
@@ -2448,120 +2667,46 @@ export function StudyWorkspace({
     }
 
     const sessionId = await ensureActiveSession();
-    if (!sessionId) {
-      return;
-    }
-
+    if (!sessionId) return;
     setActiveSessionId(sessionId);
-    setUploading(true);
-    setUploadProgress(10);
-    setFileProgressItems(
-      allowedFiles.map((file) => ({
-        name: file.name,
-        progress: 10,
-        status: "uploading"
-      }))
-    );
-    setStatusNote("");
-    setSourceModalError("");
 
-    try {
-      let nextFiles = filesBySession[sessionId] ?? [];
-      const warnings: string[] = [];
-      const rejectedFiles: { fileName: string; reason: string }[] = [];
-      let uploadedCount = 0;
-
-      // Batch upload all files in a single request
-      const form = new FormData();
-      allowedFiles.forEach((file) => form.append("files", file));
-      form.append("sessionId", sessionId);
-
-      setUploadProgress(40);
-      setFileProgressItems((current) =>
-        current.map((item) => ({ ...item, progress: 40 }))
+    if (oversizedFiles.length) {
+      setStatusNote(
+        `${oversizedFiles.length} file(s) were skipped for being over ${defaultMaxUploadFileSizeMb} MB.`
       );
-
-      const response = await fetch("/api/upload", { method: "POST", body: form });
-      const json = await readJsonResponse(response);
-
-      if (!response.ok) {
-        if (Array.isArray(json.rejectedFiles)) {
-          rejectedFiles.push(...json.rejectedFiles);
-        } else if (json.error) {
-          allowedFiles.forEach((f) =>
-            rejectedFiles.push({ fileName: f.name, reason: normalizeErrorMessage(json.error, "Upload failed.") })
-          );
-        }
-      } else {
-        nextFiles = Array.isArray(json.files) ? json.files : nextFiles;
-        uploadedCount = typeof json.uploadedCount === "number" ? json.uploadedCount : 0;
-        if (Array.isArray(json.warnings)) warnings.push(...json.warnings);
-        if (Array.isArray(json.rejectedFiles)) rejectedFiles.push(...json.rejectedFiles);
-      }
-
-      setUploadProgress(80);
-
-      // Update per-file items state based on response rejected list
-      const rejectedMap = new Map(rejectedFiles.map((r) => [r.fileName, r.reason]));
-      setFileProgressItems((current) =>
-        current.map((item) => {
-          if (rejectedMap.has(item.name)) {
-            return { ...item, progress: 100, status: "error", error: rejectedMap.get(item.name) };
-          }
-          return { ...item, progress: 100, status: "completed" };
-        })
-      );
-
-      if (!nextFiles.length) {
-        const refreshResponse = await fetch(`/api/sessions?sessionId=${sessionId}`);
-        const refreshJson = await readJsonResponse(refreshResponse);
-        if (!refreshResponse.ok) {
-          throw new Error(
-            normalizeErrorMessage(refreshJson.error, "Upload finished, but the files could not be refreshed.")
-          );
-        }
-        nextFiles = Array.isArray(refreshJson.files) ? refreshJson.files : [];
-      }
-
-      setUploadProgress(92);
-      setFilesBySession((current) => ({
-        ...current,
-        [sessionId]: nextFiles
-      }));
-      setUploadProgress(100);
-      const oversizedMessage =
-        oversizedFiles.length > 0 ? ` ${oversizedFiles.length} file(s) were skipped for being over ${defaultMaxUploadFileSizeMb} MB.` : "";
-      const rejectedMessage =
-        rejectedFiles.length > 0
-          ? ` ${rejectedFiles.length} file(s) were unreadable and were skipped. Reupload a clearer copy.`
-          : "";
-      if (uploadedCount > 0) {
-        const message = warnings.length
-          ? `${uploadedCount} file(s) added. ${warnings[0]}${rejectedMessage}${oversizedMessage}`
-          : `${uploadedCount} file(s) added. The study tools are now ready to use.${rejectedMessage}${oversizedMessage}`;
-        setStatusNote(message);
-        setSourceModalError("");
-        setSourceModalOpen(false);
-      } else {
-        const message =
-          rejectedFiles[0]?.reason ||
-          "Upload finished, but no saved files came back from Supabase. Re-run supabase/schema.sql and confirm the storage policies were created.";
-        setStatusNote(message);
-        setSourceModalError(message);
-      }
-      autoSwitchTab("tools");
-    } catch (error) {
-      const message = formatSupabaseSetupError((error as Error).message || "Upload failed.");
-      reportError(message, {
-        description: "Check the file type and size, then try adding it again."
-      });
-      setSourceModalError(message);
-    } finally {
-      window.setTimeout(() => {
-        setUploading(false);
-        setUploadProgress(0);
-      }, 360);
     }
+
+    const entries = allowedFiles.map((file) => ({
+      key: `${file.name}::${file.size}::${file.lastModified}::${++uploadKeySeq}`,
+      file
+    }));
+
+    await runUploadBatch(entries, sessionId);
+  };
+
+  /** Retry one failed (or needs-attention) file without picking it again. */
+  const retryUploadFile = async (key: string) => {
+    const file = uploadFilesByKeyRef.current.get(key);
+    if (!file) return;
+    const sessionId = await ensureActiveSession();
+    if (!sessionId) return;
+    await runUploadBatch([{ key, file }], sessionId);
+  };
+
+  /** Retry every failed/needs-attention file from the visible list. */
+  const retryFailedUploads = async () => {
+    const sessionId = await ensureActiveSession();
+    if (!sessionId) return;
+    const entries = fileProgressResults
+      .filter((result) => result.status === "error" || result.status === "attention")
+      .map((result) => ({ key: result.key, file: uploadFilesByKeyRef.current.get(result.key) }))
+      .filter((entry): entry is { key: string; file: File } => Boolean(entry.file));
+    if (entries.length) await runUploadBatch(entries, sessionId);
+  };
+
+  /** Cancel the batch in flight. Files already stored stay in the studio. */
+  const cancelUploads = () => {
+    uploadAbortRef.current?.abort();
   };
 
   const searchWebSources = async () => {
@@ -3169,7 +3314,11 @@ export function StudyWorkspace({
     [autoSwitchTab, currentFiles, currentToolHistory, openBrowseInWorkspace, openFileInWorkspaceTab, openSavedToolResult, workspaceTabs]
   );
 
-  const submitChatQuestion = useCallback(async (questionInput: string) => {
+  const submitChatQuestion = useCallback(async (
+    questionInput: string,
+    options?: { selectedContext?: SelectedTextContext | null }
+  ) => {
+    const attachedContext = options?.selectedContext ?? null;
     const question = questionInput.trim();
     if (!question || loading || chatLoading) return false;
     const smallTalk = isTutorSmallTalk(question);
@@ -3272,34 +3421,39 @@ export function StudyWorkspace({
         ...createToolDraft(requestedTool),
         focus: question
       };
+      setToolDraft(nextDraft);
+
+      // Durable job first: the student can close the panel and keep studying.
+      const job = await createGenerationJob({
+        action: requestedTool,
+        focus: question,
+        count: nextDraft.count,
+        difficulty: nextDraft.difficulty,
+        examMode: nextDraft.examMode
+      });
 
       setMessages((current) => [
         ...current,
         { role: "user", content: question },
-        { role: "ai", content: `Generating your ${actionLabel.toLowerCase()} from the current sources now.` }
+        {
+          role: "ai",
+          content: job
+            ? `Generating your ${actionLabel.toLowerCase()} in the background. You can close this panel and keep studying — it will appear under Generation activity when it's ready.`
+            : `I couldn't start that ${actionLabel.toLowerCase()} right now. Please try again.`
+        }
       ]);
-      setToolDraft(nextDraft);
-      setChatLoading(true);
 
+      if (job) {
+        autoSwitchTab("tools");
+        return true;
+      }
+
+      // Fallback: if the durable job table is unavailable, use the inline path
+      // so the feature keeps working before the migration is applied.
+      setChatLoading(true);
       const toolPrompt = buildToolPrompt(nextDraft, sourceEnabledFiles);
       const generated = await runAI(requestedTool, toolPrompt);
-
-      setMessages((current) => {
-        const next = [...current];
-        const lastIndex = next.length - 1;
-        if (lastIndex >= 0 && next[lastIndex]?.role === "ai") {
-          next[lastIndex] = {
-            role: "ai",
-            content: generated
-              ? `${actionLabel} is ready. I opened it as a Studio tab and saved it under Study Tools.`
-              : `I couldn't finish that ${actionLabel.toLowerCase()} yet. Please try again.`
-          };
-        }
-        return next;
-      });
-
       setChatLoading(false);
-      autoSwitchTab("tools");
       return Boolean(generated);
     }
 
@@ -3310,10 +3464,16 @@ export function StudyWorkspace({
       Object.values(currentMetrics.toolRuns).some((count) => count > 0);
     const studyProfile = hasStudyHistory ? buildPerformanceSummary(currentMetrics) : "";
     const studentProfile = onboardingSummary(onboarding);
-    const chatContext = buildStudyContext(sourceEnabledFiles, question, {
-      maxCharacters: 6500,
-      maxChunks: 8
-    });
+    const contextBlock = attachedContext ? buildSelectedContextBlock(attachedContext) : "";
+    const chatContext = [
+      buildStudyContext(sourceEnabledFiles, question, {
+        maxCharacters: 6500,
+        maxChunks: 8
+      }),
+      contextBlock
+    ]
+      .filter(Boolean)
+      .join("\n\n");
     const baseScreenContext = buildScreenContext();
     let visualScreenContext = "";
 
@@ -3520,14 +3680,17 @@ ${visualScreenContext}` : ""
       setScreenAwarePulse(false);
     }
     return true;
-  }, [activeSessionId, applyCanvasAssist, autoSwitchTab, buildScreenContext, chatLoading, currentMetrics, currentSession?.title, executeWorkspaceNavigation, learningMode, loading, messages, modelChoice, onboarding, reportError, requestVisibleWorkspaceDescription, runAI, shouldDescribeVisibleWorkspace, sourceEnabledCount, sourceEnabledFiles, startStudyTimer, timerMinutes, webSearchMode]);
+  }, [activeSessionId, applyCanvasAssist, autoSwitchTab, buildScreenContext, chatLoading, createGenerationJob, currentMetrics, currentSession?.title, executeWorkspaceNavigation, learningMode, loading, messages, modelChoice, onboarding, reportError, requestVisibleWorkspaceDescription, runAI, shouldDescribeVisibleWorkspace, sourceEnabledCount, sourceEnabledFiles, startStudyTimer, timerMinutes, webSearchMode]);
 
   const sendChat = async () => {
     const question = chat.trim();
     if (!question) return;
-    const sent = await submitChatQuestion(question);
+    const sent = await submitChatQuestion(question, { selectedContext });
     if (sent) {
       setChat("");
+      // Only clear the attachment after a successful send; a failure keeps it
+      // so the student can retry.
+      setSelectedContext(null);
     }
   };
 
@@ -3678,6 +3841,22 @@ ${visualScreenContext}` : ""
       return;
     }
 
+    // Try the durable job first; closing the modal no longer cancels it.
+    const job = await createGenerationJob({
+      action: toolDraft.action,
+      focus: toolDraft.focus,
+      count: toolDraft.count,
+      difficulty: toolDraft.difficulty,
+      examMode: toolDraft.examMode
+    });
+    if (job) {
+      setStatusNote("Generating in the background — watch Generation activity.");
+      setToolModalOpen(false);
+      setToolModalView("setup");
+      return;
+    }
+
+    // Fallback to the inline path if the jobs table is not available yet.
     const performanceNote =
       toolDraft.action === "insights"
         ? `\n\nPerformance data from this studio:\n${buildPerformanceSummary(currentMetrics)}`
@@ -3689,11 +3868,27 @@ ${visualScreenContext}` : ""
     }
   };
 
-  const onChatKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== "Enter" || event.shiftKey) return;
-    event.preventDefault();
-    sendChat();
-  };
+  const openGenerationResult = useCallback(
+    async (job: GenerationJob) => {
+      if (!job.resultId) {
+        setStatusNote("That result is not available yet.");
+        return;
+      }
+      try {
+        const response = await fetch(`/api/tool-results/${job.resultId}`, { cache: "no-store" });
+        const json = await readJsonResponse(response);
+        if (response.ok && json.result) {
+          openSavedToolResult(json.result as ToolHistoryItem);
+          autoSwitchTab("tools");
+        } else {
+          setStatusNote("That result is no longer available.");
+        }
+      } catch {
+        setStatusNote("Unable to open that result right now.");
+      }
+    },
+    [autoSwitchTab, openSavedToolResult]
+  );
 
   const openRevisionSchedule = () => {
     if (toolsLocked) {
@@ -4698,11 +4893,17 @@ ${visualScreenContext}` : ""
             key={item}
             type="button"
             onClick={() => setTab(item)}
-            className={`min-h-11 rounded-2xl px-3 py-2 text-sm font-semibold transition ${
+            className={`relative min-h-11 rounded-2xl px-3 py-2 text-sm font-semibold transition ${
               tab === item ? "bg-[var(--fg)] text-[var(--bg)]" : "bg-white/15"
             }`}
           >
             {item === "chat" ? "Studio Workspace" : "AI Chat"}
+            {item === "tools" && selectedContext && tab !== "tools" ? (
+              <span
+                aria-label="AI Chat has an attached selection waiting"
+                className="absolute right-2 top-2 inline-flex h-2 w-2 rounded-full bg-[var(--accent-gold)]"
+              />
+            ) : null}
           </button>
         ))}
       </div>
@@ -5910,39 +6111,33 @@ ${visualScreenContext}` : ""
             )}
           </div>
 
-          <div className="mt-4 space-y-2">
-            {/*
-             * The model picker sits directly above the composer, so the tier is
-             * chosen at the moment the question is written. It is the same
-             * control the rest of the product describes, and the value is sent
-             * with the request and resolved again on the server.
-             */}
-            <ModelSelector
-              value={modelChoice}
-              onChange={changeModelChoice}
-              previewPrompt={chat}
-              disabled={chatLoading}
+          <div className="mt-3">
+            <StudioGenerationQueue
+              jobs={generationJobs.jobs}
+              onOpenResult={(job) => void openGenerationResult(job)}
+              onRetry={(jobId) => void retryGenerationJob(jobId)}
+              onCancel={(jobId) => void cancelGenerationJob(jobId)}
             />
+          </div>
 
-            <LearningModeSelector
-              value={learningMode}
-              onChange={changeLearningMode}
-              disabled={chatLoading}
+          <div className="mt-3">
+            <StudioComposer
+              text={chat}
+              onTextChange={setChat}
+              onSend={sendChat}
+              onStop={() => chatAbortRef.current?.abort()}
+              loading={chatLoading}
+              hasSources={sourceEnabledCount > 0}
+              learningMode={learningMode}
+              onChangeLearningMode={changeLearningMode}
+              webSearchMode={webSearchMode}
+              onChangeWebSearchMode={changeWebSearchMode}
+              modelChoice={modelChoice}
+              onChangeModelChoice={changeModelChoice}
+              selectedContext={selectedContext}
+              onRemoveContext={() => setSelectedContext(null)}
+              onAttachFile={() => openSourceModal("Attach a file to your studio.")}
             />
-
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <input
-                value={chat}
-                onChange={(event) => setChat(event.target.value)}
-                onKeyDown={onChatKeyDown}
-                aria-label="Ask your tutor"
-                placeholder={sourceEnabledCount ? "Ask your tutor..." : "Say hi, or upload files for source-grounded tutoring"}
-                className="min-h-11 w-full rounded-[20px] border border-white/20 bg-white/20 px-4 py-3 text-sm outline-none transition focus:border-[var(--accent-sky)] focus:bg-white/35"
-              />
-              <Button onClick={sendChat} className="min-h-11 shrink-0 px-4 sm:min-h-0" disabled={loading || chatLoading}>
-                {chatLoading ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <SendHorizonal className="h-4 w-4" />}
-              </Button>
-            </div>
           </div>
           </div>
 
@@ -6229,6 +6424,9 @@ ${visualScreenContext}` : ""
           onSetVisibleSourceResults={setVisibleSourceResults}
           onImportWebSource={importWebSource}
           onUploadFiles={uploadFiles}
+          onRetryFile={(key) => void retryUploadFile(key)}
+          onRetryFailed={() => void retryFailedUploads()}
+          onCancelUploads={cancelUploads}
         />
       ) : null}
 
@@ -6648,16 +6846,30 @@ Scholar mode is the default, and you can switch to DuckDuckGo if you want a wide
         >
           <Button
             onClick={() => {
-              if (!canAskAIAboutSelection) return;
-              const quote = `> ${selectedEditorText.replace(/\n/g, "\n> ")}\n\n`;
-              void submitChatQuestion(quote);
+              if (!selectedEditorText.trim()) return;
+              const activeTabForContext = workspaceTabs.find((tabItem) => tabItem.id === workspaceTab);
+              const sourceFile =
+                askAIPopup.from === "workspace" &&
+                (activeTabForContext?.kind === "source" || activeTabForContext?.kind === "canvas-source")
+                  ? activeTabForContext.file
+                  : undefined;
+              // Stage the passage for the composer — do not submit it, and do
+              // not switch tabs. The student stays in control.
+              setSelectedContext({
+                text: clampSelectedText(askAIPopup.text || selectedEditorText),
+                sessionId: activeSessionId ?? "",
+                sourceId: sourceFile?.id,
+                fileName: sourceFile?.file_name,
+                surroundingText: askAIPopup.surrounding || undefined,
+                attachedAt: Date.now()
+              });
               setAskAIPopup(null);
               setSelectedEditorText("");
               window.getSelection()?.removeAllRanges();
             }}
             size="sm"
             disabled={!canAskAIAboutSelection}
-            title={canAskAIAboutSelection ? "Ask AI about this selection" : askAIDisabledReason}
+            title={canAskAIAboutSelection ? "Attach this selection to AI Chat" : askAIDisabledReason}
             aria-describedby={!canAskAIAboutSelection ? "ask-ai-disabled-reason" : undefined}
             className="rounded-full bg-[linear-gradient(135deg,var(--accent-coral),var(--accent-sky))] px-4 py-2 font-semibold text-black shadow-xl disabled:grayscale"
           >

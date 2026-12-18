@@ -2,6 +2,11 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { defaultMaxUploadFileSizeMb, getFileExtension, inferFileMimeType, isImageDocument } from "@/lib/documents/formats";
 import { extractDocumentContent } from "@/lib/documents/parser";
+import {
+  IMAGE_SOURCE_TEXT,
+  isMissingExtractionColumn,
+  scheduleFileExtraction
+} from "@/lib/documents/extraction";
 import { formatSupabaseSetupError } from "@/lib/supabase/setup";
 
 export const runtime = "nodejs";
@@ -244,6 +249,8 @@ export async function POST(req: Request) {
     const maxUploadFileSizeMb = Math.max(1, Number(process.env.MAX_UPLOAD_FILE_MB ?? defaultMaxUploadFileSizeMb));
     const maxUploadFileSizeBytes = maxUploadFileSizeMb * 1024 * 1024;
     const uploaded: unknown[] = [];
+    /** Files stored in this request whose text still needs extracting afterwards. */
+    const filesToExtract: string[] = [];
     const rejectedFiles: { fileName: string; reason: string }[] = [];
     const batchWarnings: string[] = [];
 
@@ -313,20 +320,10 @@ export async function POST(req: Request) {
           continue;
         }
 
-        // Text-only OCR is optional enrichment for images. Do not make an image
-        // upload depend on OCR: vision providers receive the original bytes.
-        const extraction = isImageDocument(file.name, contentType)
-          ? { text: "[Image source available for visual analysis.]", readable: true }
-          : await withFileTimeout(extractDocumentContent(file), file.name, "content extraction");
-        if (!extraction.readable) {
-          console.warn("study_upload_file_rejected", { fileName: file.name, reason: "content_unreadable", mimeType: contentType });
-          rejectedFiles.push({
-            fileName: file.name,
-            reason: extraction.rejectionReason || "This file could not be read."
-          });
-          continue;
-        }
-
+        // Transfer first, extract afterwards. The file is stored and
+        // registered as soon as its bytes are safe; parsing into study text is
+        // a separate stage (see lib/documents/extraction.ts) so a slow or
+        // failing parser can never turn a successful upload into an error.
         const arrayBuffer = await withFileTimeout(file.arrayBuffer(), file.name, "file read");
         const folder = `${user.id}/${sessionId}`;
         const realStoragePath = `${folder}/${Date.now()}-${crypto.randomUUID()}-${storedName}`;
@@ -363,35 +360,67 @@ export async function POST(req: Request) {
         });
 
         const cleanFileName = sanitizeText(file.name);
-        const cleanExtractedText = sanitizeText(extraction.text || "");
 
-        const { data, error } = await withFileTimeout(
-          (async () =>
-            supabase
-              .from("study_files")
-              .insert([
-                {
-                  session_id: sessionId,
-                  user_id: user.id,
-                  file_name: cleanFileName,
-                  file_type: contentType,
-                  storage_path: realStoragePath,
-                  extracted_text: cleanExtractedText
-                }
-              ])
-              .select("*")
-              .single())(),
-          file.name,
-          "file record creation"
-        );
+        const insertFileRow = (extra: Record<string, unknown>) =>
+          withFileTimeout(
+            (async () =>
+              supabase
+                .from("study_files")
+                .insert([
+                  {
+                    session_id: sessionId,
+                    user_id: user.id,
+                    file_name: cleanFileName,
+                    file_type: contentType,
+                    storage_path: realStoragePath,
+                    ...extra
+                  }
+                ])
+                .select("*")
+                .single())(),
+            file.name,
+            "file record creation"
+          );
+
+        let { data, error } = await insertFileRow({
+          extracted_text: "",
+          extraction_status: "pending"
+        });
+        let needsExtraction = true;
+
+        // Before `migration_file_extraction_status.sql` is applied the status
+        // column does not exist. Fall back to the previous inline extraction so
+        // uploads keep working on an unmigrated database.
+        if (error && isMissingExtractionColumn(error)) {
+          console.warn("study_upload_legacy_inline_extraction", { fileName: file.name });
+          const legacyExtraction = isImageDocument(file.name, contentType)
+            ? { text: IMAGE_SOURCE_TEXT, readable: true }
+            : await withFileTimeout(extractDocumentContent(file), file.name, "content extraction");
+          if (!legacyExtraction.readable) {
+            console.warn("study_upload_file_rejected", { fileName: file.name, reason: "content_unreadable", mimeType: contentType });
+            rejectedFiles.push({
+              fileName: file.name,
+              reason: legacyExtraction.rejectionReason || "This file could not be read."
+            });
+            continue;
+          }
+          ({ data, error } = await insertFileRow({
+            extracted_text: sanitizeText(legacyExtraction.text || "")
+          }));
+          needsExtraction = false;
+        }
+
         if (error) throw error;
         uploaded.push(data);
+        const storedId = (data as { id?: string } | null)?.id;
+        if (needsExtraction && storedId) filesToExtract.push(storedId);
         storagePath = null;
         console.info("study_upload_file_saved", {
           fileName: file.name,
           mimeType: contentType,
           size: file.size,
           visualSource: isImageDocument(file.name, contentType),
+          queuedForExtraction: needsExtraction,
           durationMs: Date.now() - startedAt
         });
       } catch (error) {
@@ -421,6 +450,14 @@ export async function POST(req: Request) {
       }
     }
 
+    // Extraction runs after the response has been sent, so the student already
+    // has their files even if they close the tab — and the client's follow-up
+    // request shows the stage immediately (the claim makes the second run a
+    // no-op).
+    for (const fileId of filesToExtract) {
+      scheduleFileExtraction({ supabase, userId: user.id, fileId });
+    }
+
     const { data: savedFiles, error: fetchError } = await supabase
       .from("study_files")
       .select("*")
@@ -431,6 +468,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       files: savedFiles ?? uploaded,
+      uploadedFiles: uploaded,
       uploadedCount: uploaded.length,
       warnings: [
         ...batchWarnings,

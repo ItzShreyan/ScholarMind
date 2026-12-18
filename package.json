@@ -11,7 +11,9 @@
     "verify:ai-tools": "node scripts/verify-ai-tools.mjs",
     "verify:model-routing": "node scripts/verify-model-routing.mjs",
     "verify:uploads": "node scripts/verify-upload-formats.mjs",
-    "verify:email": "node scripts/verify-email-normalisation.mjs"
+    "verify:email": "node scripts/verify-email-normalisation.mjs",
+    "verify:chat-upgrades": "node scripts/verify-chat-upgrades.mjs",
+    "verify:upload-queue": "node scripts/verify-upload-queue.mjs"
   },
   "dependencies": {
     "@arcjet/next": "^1.5.0",

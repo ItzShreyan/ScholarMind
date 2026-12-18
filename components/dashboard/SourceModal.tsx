@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Globe2,
   LoaderCircle,
+  RefreshCw,
   Upload,
   X
 } from "lucide-react";
@@ -39,9 +40,12 @@ function trustBadgeTone(trustLabel: string) {
 }
 
 export type FileProgressItem = {
+  key: string;
   name: string;
   progress: number;
-  status: "pending" | "uploading" | "completed" | "error";
+  status: "pending" | "uploading" | "processing" | "completed" | "attention" | "error" | "cancelled";
+  /** Honest stage label: "Uploading", "Extracting text", "Ready", "Needs attention"... */
+  stage?: string;
   error?: string;
 };
 
@@ -66,6 +70,12 @@ export type SourceModalProps = {
   onSetVisibleSourceResults: (updater: (current: number) => number) => void;
   onImportWebSource: (source: WebSourceItem) => void;
   onUploadFiles: (files: FileList | File[] | null) => void;
+  /** Retry one failed (or needs-attention) file. */
+  onRetryFile?: (key: string) => void;
+  /** Retry every failed file in the list. */
+  onRetryFailed?: () => void;
+  /** Cancel the upload batch that is in flight. */
+  onCancelUploads?: () => void;
 };
 
 export function SourceModal({
@@ -89,6 +99,9 @@ export function SourceModal({
   onSetVisibleSourceResults,
   onImportWebSource,
   onUploadFiles,
+  onRetryFile,
+  onRetryFailed,
+  onCancelUploads,
 }: SourceModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -154,11 +167,24 @@ export function SourceModal({
               </div>
             </div>
 
-            {uploading ? (
+            {uploading || (fileProgressItems && fileProgressItems.some((item) => item.status !== "completed")) ? (
               <div className="mt-4 rounded-[20px] bg-white/10 p-4">
                 <div className="mb-2 flex items-center justify-between gap-3 text-sm">
-                  <p className="font-semibold">Uploading sources...</p>
-                  <p className="muted text-xs">{Math.round(uploadProgress)}%</p>
+                  <p className="font-semibold">
+                    {uploading ? "Adding your sources..." : "Upload finished"}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <span className="muted text-xs">{Math.round(uploadProgress)}%</span>
+                    {uploading && onCancelUploads ? (
+                      <button
+                        type="button"
+                        onClick={onCancelUploads}
+                        className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white/80 transition hover:bg-white/16"
+                      >
+                        Cancel
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
                 <div className="h-2 overflow-hidden rounded-full bg-black/10">
                   <m.div
@@ -167,26 +193,73 @@ export function SourceModal({
                   />
                 </div>
                 {fileProgressItems && fileProgressItems.length > 0 ? (
-                  <div className="mt-3 space-y-2 max-h-40 overflow-auto pr-1">
-                    {fileProgressItems.map((item, idx) => (
-                      <div key={`${item.name}-${idx}`} className="text-xs">
-                        <div className="flex justify-between mb-1">
-                          <span className="truncate max-w-[220px] text-white/80">{item.name}</span>
-                          <span className="text-white/50">
-                            {item.status === "completed" ? "Completed" : item.status === "error" ? "Error" : `${item.progress}%`}
-                          </span>
+                  <div className="mt-3 max-h-48 space-y-2 overflow-auto pr-1">
+                    {fileProgressItems.map((item) => {
+                      const failed = item.status === "error";
+                      const attention = item.status === "attention";
+                      const busy =
+                        item.status === "pending" || item.status === "uploading" || item.status === "processing";
+                      const barTone =
+                        failed || attention || item.status === "cancelled"
+                          ? "bg-[var(--accent-coral)]"
+                          : "bg-[var(--accent-mint)]";
+                      const label =
+                        item.stage ||
+                        (item.status === "completed"
+                          ? "Ready"
+                          : item.status === "cancelled"
+                            ? "Cancelled"
+                            : `${Math.round(item.progress)}%`);
+                      return (
+                        <div key={item.key} className="text-xs">
+                          <div className="mb-1 flex items-center justify-between gap-2">
+                            <span className="max-w-[220px] truncate text-white/80">{item.name}</span>
+                            <span className="flex items-center gap-1.5 text-white/60">
+                              {busy ? <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" /> : null}
+                              {label}
+                              {item.status === "uploading" && item.progress < 100
+                                ? ` ${Math.round(item.progress)}%`
+                                : ""}
+                            </span>
+                          </div>
+                          <div className="h-1 overflow-hidden rounded-full bg-black/20">
+                            <div
+                              className={`h-full transition-all duration-300 ${barTone}`}
+                              style={{ width: `${item.progress}%` }}
+                            />
+                          </div>
+                          {item.error ? (
+                            <p className="mt-1 text-[11px] leading-4 text-[rgba(255,248,229,0.78)]">{item.error}</p>
+                          ) : null}
+                          {(failed || attention) && onRetryFile ? (
+                            <button
+                              type="button"
+                              onClick={() => onRetryFile(item.key)}
+                              disabled={uploading}
+                              className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-white/12 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/18 disabled:opacity-50"
+                            >
+                              <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                              Retry
+                            </button>
+                          ) : null}
                         </div>
-                        <div className="h-1 rounded-full bg-black/20 overflow-hidden">
-                          <div
-                            className={`h-full transition-all duration-300 ${
-                              item.status === "error" ? "bg-[var(--accent-coral)]" : "bg-[var(--accent-mint)]"
-                            }`}
-                            style={{ width: `${item.progress}%` }}
-                          />
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
+                ) : null}
+
+                {!uploading &&
+                onRetryFailed &&
+                fileProgressItems &&
+                fileProgressItems.some((item) => item.status === "error" || item.status === "attention") ? (
+                  <button
+                    type="button"
+                    onClick={onRetryFailed}
+                    className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-white/12 px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-white/18"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    Retry failed files
+                  </button>
                 ) : null}
               </div>
             ) : null}

@@ -1,5 +1,6 @@
 import { getFileExtension, isImageDocument, isPdfDocument } from "@/lib/documents/formats";
 import { cleanStudySourceText } from "@/lib/documents/clean";
+import { pageTextCache, searchResultCache } from "@/lib/sources/fetch-cache";
 
 export type SourceSearchEngine = "scholar" | "google" | "duckduckgo";
 
@@ -208,14 +209,15 @@ function unwrapDuckDuckGoRedirect(href: string): string {
 }
 
 async function fetchDuckDuckGoResults(query: string): Promise<WebSourceResult[]> {
-  const response = await fetch(
+  const response = await fetchWithTimeout(
     `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
     {
       headers: {
         "User-Agent": "ScholarMind/1.0 (+https://scholarmind.app)"
       },
       next: { revalidate: 60 * 30 }
-    }
+    },
+    8000
   );
 
   if (!response.ok) {
@@ -255,12 +257,13 @@ async function fetchDuckDuckGoResults(query: string): Promise<WebSourceResult[]>
 }
 
 async function fetchWikipediaResults(query: string): Promise<WebSourceResult[]> {
-  const response = await fetch(
+  const response = await fetchWithTimeout(
     `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(query)}&limit=8&namespace=0&format=json`,
     {
       headers: { Accept: "application/json" },
       next: { revalidate: 60 * 30 }
-    }
+    },
+    6000
   );
 
   if (!response.ok) {
@@ -277,12 +280,13 @@ async function fetchWikipediaResults(query: string): Promise<WebSourceResult[]> 
   const summaries = await Promise.all(
     titles.slice(0, 8).map(async (title) => {
       try {
-        const summaryResponse = await fetch(
+        const summaryResponse = await fetchWithTimeout(
           `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`,
           {
             headers: { Accept: "application/json" },
             next: { revalidate: 60 * 30 }
-          }
+          },
+          4000
         );
 
         if (!summaryResponse.ok) {
@@ -575,40 +579,58 @@ async function fetchGoogleResults(query: string): Promise<{ results: WebSourceRe
 }
 
 async function fetchReadablePreview(url: string) {
+  // Preview text is re-fetched for the same URL across a re-rank and a repeat
+  // search, so it is memoised for a few minutes.
+  const cacheKey = `preview:${url}`;
+  const cached = pageTextCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   try {
-    const response = await fetchWithTimeout(url, {
-      headers: {
-        Accept: "text/html,application/json,text/plain;q=0.9,*/*;q=0.8",
-        "User-Agent": "ScholarMind/1.0 (+https://scholarmind.app)"
+    const response = await fetchWithTimeout(
+      url,
+      {
+        headers: {
+          Accept: "text/html,application/json,text/plain;q=0.9,*/*;q=0.8",
+          "User-Agent": "ScholarMind/1.0 (+https://scholarmind.app)"
+        },
+        redirect: "follow"
       },
-      redirect: "manual"
-    }, 10000);
+      4500
+    );
 
-    if (!response.ok) return "";
+    if (response.ok) {
+      const contentType = response.headers.get("content-type") || "";
+      if (contentType.includes("application/json")) {
+        const value = clipText(normalizeWhitespace(JSON.stringify(await response.json())), 900);
+        pageTextCache.set(cacheKey, value);
+        return value;
+      }
 
-    const contentType = response.headers.get("content-type") || "";
-    if (contentType.includes("application/json")) {
-      return clipText(normalizeWhitespace(JSON.stringify(await response.json())), 900);
-    }
+      if (contentType.includes("text/html")) {
+        const { Readability, JSDOM } = await getReadabilityTools();
+        const html = await response.text();
+        const dom = new JSDOM(html, { url });
+        const article = new Readability(dom.window.document).parse();
+        const readable = cleanReadableText(article?.textContent || stripHtml(html));
+        const value = clipText(readable, 900);
+        if (value) pageTextCache.set(cacheKey, value);
+        return value;
+      }
 
-    if (contentType.includes("text/html")) {
-      const { Readability, JSDOM } = await getReadabilityTools();
-      const html = await response.text();
-      const dom = new JSDOM(html, { url });
-      const article = new Readability(dom.window.document).parse();
-      const readable = cleanReadableText(article?.textContent || stripHtml(html));
-      return clipText(readable, 900);
-    }
-
-    if (contentType.includes("text/plain")) {
-      return clipText(normalizeWhitespace(await response.text()), 900);
+      if (contentType.includes("text/plain")) {
+        const value = clipText(normalizeWhitespace(await response.text()), 900);
+        pageTextCache.set(cacheKey, value);
+        return value;
+      }
     }
   } catch {
-    // Fallback below.
+    // Fall through to the reader service.
   }
 
   try {
-    const readerUrl = `https://r.jina.ai/http://${url.replace(/^https?:\/\//, "")}`;
+    // Keep the original scheme. `http://` was hard-coded here, which made the
+    // reader service bounce every https URL through an extra redirect.
+    const readerUrl = `https://r.jina.ai/${url}`;
     const response = await fetchWithTimeout(
       readerUrl,
       {
@@ -617,30 +639,51 @@ async function fetchReadablePreview(url: string) {
           "User-Agent": "ScholarMind/1.0 (+https://scholarmind.app)"
         }
       },
-      10000
+      5000
     );
 
     if (!response.ok) return "";
-    return clipText(cleanReadableText(await response.text()), 900);
+    const value = clipText(cleanReadableText(await response.text()), 900);
+    if (value) pageTextCache.set(cacheKey, value);
+    return value;
   } catch {
     return "";
   }
 }
 
+/** Total wall-clock budget for enriching snippets with page previews. */
+const PREVIEW_BUDGET_MS = 3500;
+/** Only the top few results are worth a full page fetch. */
+const PREVIEW_CANDIDATE_LIMIT = 4;
+
 async function rerankWithPreview(results: WebSourceResult[], query: string, limit = 36) {
   const base = uniqueResults(results, query);
-  const candidates = base.slice(0, Math.min(limit, 10));
+  const candidates = base.slice(0, Math.min(limit, PREVIEW_CANDIDATE_LIMIT));
 
-  const enriched = await Promise.all(
+  // The old code fetched up to ten previews with a 10s timeout each, so a
+  // single slow host could stall the whole search past research's 9s deadline.
+  // Now: four candidates, one shared budget, and whatever arrives in time is
+  // used — the rest keep their existing snippet.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const budget = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), PREVIEW_BUDGET_MS);
+  });
+
+  const enrichmentPromise = Promise.all(
     candidates.map(async (result) => {
       const preview = await fetchReadablePreview(result.url);
       const merged = preview && preview.length > result.snippet.length + 60 ? preview : result.snippet;
       return { ...result, snippet: clipText(merged, 320) };
     })
-  );
+  ).catch(() => candidates);
 
-  const remaining = base.slice(candidates.length, limit);
-  return uniqueResults([...enriched, ...remaining], query).slice(0, limit);
+  try {
+    const enriched = (await Promise.race([enrichmentPromise, budget])) ?? candidates;
+    const remaining = base.slice(candidates.length, limit);
+    return uniqueResults([...enriched, ...remaining], query).slice(0, limit);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function searchScholarSources(query: string): Promise<WebSourceResult[]> {
@@ -688,15 +731,24 @@ export async function searchWebSources(
     };
   }
 
+  // The same question is asked repeatedly in a session (a retry, a follow-up
+  // in the same thread, the student pressing search again). A five-minute
+  // cache turns each of those from a 4–9s fan-out into a local hit.
+  const cacheKey = `search:${engine}:${normalizedQuery.toLowerCase()}`;
+  const cached = searchResultCache.get(cacheKey) as SearchWebSourcesResult | undefined;
+  if (cached) return cached;
+
   try {
     if (engine === "scholar") {
       const results = await searchScholarSources(normalizedQuery);
       if (results.length) {
-        return {
+        const value: SearchWebSourcesResult = {
           results,
           warning:
             "Scholar mode prioritizes academic papers, trusted learning sites, and open references first, but always double-check a source before relying on it."
         };
+        searchResultCache.set(cacheKey, value);
+        return value;
       }
     }
 
@@ -704,10 +756,12 @@ export async function searchWebSources(
       const googleResults = await fetchGoogleResults(normalizedQuery);
       const reranked = await rerankWithPreview(googleResults.results, normalizedQuery);
       if (reranked.length) {
-        return {
+        const value: SearchWebSourcesResult = {
           results: reranked,
           warning: googleResults.warning
         };
+        searchResultCache.set(cacheKey, value);
+        return value;
       }
     }
 
@@ -717,13 +771,15 @@ export async function searchWebSources(
     ]);
 
     const fallbackResults = await rerankWithPreview([...duckResults, ...wikipediaResults], normalizedQuery);
-    return {
+    const value: SearchWebSourcesResult = {
       results: fallbackResults,
       warning:
         engine === "duckduckgo"
           ? "DuckDuckGo web results are helpful for quick context, but not every page is verified."
           : "The preferred search source came back thin, so ScholarMind widened the search. Double-check open-web results before relying on them."
     };
+    if (fallbackResults.length) searchResultCache.set(cacheKey, value);
+    return value;
   } catch {
     const [duckResults, wikipediaResults] = await Promise.allSettled([
       fetchDuckDuckGoResults(normalizedQuery),
@@ -826,7 +882,7 @@ export async function extractWebSourceText({
   }
 
   try {
-    const readerUrl = `https://r.jina.ai/http://${url.replace(/^https?:\/\//, "")}`;
+    const readerUrl = `https://r.jina.ai/${url}`;
     const response = await fetchWithTimeout(
       readerUrl,
       {

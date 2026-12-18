@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { AuthEntry } from "./AuthEntry";
+import { AuthThemeToggle } from "./AuthThemeToggle";
 import "./auth.css";
 
 /**
@@ -16,6 +17,7 @@ export function AuthLayout({ scene, children }: { scene: ReactNode; children: Re
   return (
     <main className="auth-page">
       <AuthEntry />
+      <AuthThemeToggle />
       <div className="auth-split">
         <aside className="auth-scene" aria-label="The ScholarMind gate">
           {scene}

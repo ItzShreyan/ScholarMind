@@ -54,7 +54,7 @@ export type ResearchIntentOptions = {
  */
 export function shouldResearchWeb(
   question: string,
-  options: ResearchIntentOptions
+  _options: ResearchIntentOptions
 ): boolean {
   const text = question.trim();
 
@@ -73,17 +73,17 @@ export function shouldResearchWeb(
   if (FRESHNESS_SIGNALS.test(text)) return true;
 
   /*
-   * With no uploaded material there is nothing to ground an answer in, so a
-   * real question is looked up rather than answered from the model's memory.
-   * The route only reaches this branch for source-less studios.
+   * Auto mode no longer sends every question to the web just because a studio
+   * has no uploaded sources — "What is diffusion?" is answered from the model
+   * directly, without waiting for a research pass. Only a question that
+   * genuinely depends on current facts (above) or an explicit request (mode
+   * "on"/"deep") triggers a search.
+   *
+   * A pronoun-only question has no subject to search for either.
    */
-  if (options.hasSourceContext) return false;
-
-  // A pronoun-only question has no subject to search for.
   if (DANGLING_REFERENCE_SIGNALS.test(text)) return false;
 
-  const looksLikeQuestion = /\?/.test(text) || text.split(/\s+/).length >= 6;
-  return looksLikeQuestion;
+  return false;
 }
 
 /** Shown while the search is running. One source of truth for the wording. */
