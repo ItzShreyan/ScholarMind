@@ -12,6 +12,12 @@ export type OnboardingRecord = {
   learning_style: string[];
   goal: string;
   completed_at: string | null;
+  /**
+   * When the one-time introduction + dashboard reveal was seen. `undefined`
+   * means the learning-world migration has not been applied yet (treated as
+   * "already introduced" so existing accounts are never forced through it).
+   */
+  first_launch_completed_at?: string | null;
 };
 
 export function onboardingSummary(record?: Partial<OnboardingRecord> | null) {

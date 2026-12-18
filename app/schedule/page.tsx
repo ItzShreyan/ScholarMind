@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import { RevisionScheduleWorkspace } from "@/components/dashboard/RevisionScheduleWorkspace";
 import { getRevisionPlans, getUserSessions } from "@/lib/db/queries";
+import { hasCompletedOnboarding } from "@/lib/onboarding";
 
 export default async function SchedulePage() {
   const supabase = await createClient();
@@ -10,6 +11,7 @@ export default async function SchedulePage() {
     data: { user }
   } = await supabase.auth.getUser();
   if (!user) redirect("/auth");
+  if (!(await hasCompletedOnboarding(user.id, supabase))) redirect("/onboarding");
 
   const [sessions, plans] = await Promise.all([getUserSessions(user.id, supabase), getRevisionPlans(user.id, supabase)]);
 

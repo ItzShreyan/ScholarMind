@@ -18,6 +18,10 @@ export default async function SettingsPage() {
     getOnboardingForUser(user.id, supabase)
   ]);
 
+  // A student who has not finished their study profile goes through the
+  // first-run experience, the same as on /dashboard and /studio.
+  if (!onboarding?.completed_at) redirect("/onboarding");
+
   return (
     <>
       <DashboardHeader email={user.email} />

@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import { FlashcardReviewQueue } from "@/components/dashboard/FlashcardReviewQueue";
 import { loadDueCards, loadImportableDecks, loadReviewStats, type ImportableDeck, type ReviewCard, type ReviewStats } from "@/lib/reviews/queries";
+import { hasCompletedOnboarding } from "@/lib/onboarding";
 
 export const metadata = {
   title: "Reviews",
@@ -35,6 +36,7 @@ export default async function ReviewPage() {
   } = await supabase.auth.getUser();
 
   if (!user) redirect("/auth");
+  if (!(await hasCompletedOnboarding(user.id, supabase))) redirect("/onboarding");
 
   let due: ReviewCard[] = [];
   let stats: ReviewStats = EMPTY_STATS;
