@@ -43,9 +43,11 @@ export function selectProvider(_input: AIRequest): string {
     if (preferred === "local") return preferred;
   }
 
-  if (hasKey(process.env.GROQ_API_KEY)) return "groq_v2";
-  if (hasKey(process.env.GEMINI_API_KEY)) return "gemini";
+  // OpenRouter is the primary provider. Only when it is not configured do we
+  // fall back to another configured provider.
   if (hasOpenRouterKey()) return "openrouter_v2";
+  if (hasKey(process.env.GEMINI_API_KEY)) return "gemini";
+  if (hasKey(process.env.GROQ_API_KEY)) return "groq_v2";
   if (hasKey(process.env.TOGETHER_API_KEY)) return "together";
   if (hasKey(process.env.HUGGINGFACE_API_KEY)) return "huggingface";
 

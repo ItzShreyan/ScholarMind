@@ -4,6 +4,7 @@ import { generateWithFallback } from "@/lib/ai/fallback";
 import { getSiteSettings } from "@/lib/site-settings";
 import { createClient } from "@/lib/supabase/server";
 import { normalizeErrorMessage } from "@/lib/ai/util";
+import { isAIServiceError } from "@/lib/ai/errors";
 import { loadVisionAttachments } from "@/lib/ai/image-attachments";
 import {
   formatExamLimitMessage,
@@ -192,9 +193,19 @@ export async function POST(req: Request) {
       throw error;
     }
   } catch (error) {
+    if (isAIServiceError(error)) {
+      console.error("ai_generate_service_error", { code: error.code, detail: error.detail.slice(0, 200) });
+      return NextResponse.json(
+        { error: error.message, code: error.code },
+        { status: error.httpStatus }
+      );
+    }
+    // Validation errors (zod) arrive here as plain Error instances.
+    const detail = normalizeErrorMessage(error, "Generation failed");
+    const isValidation = /invalid|required|expected|too small|too large/i.test(detail);
     return NextResponse.json(
-      { error: normalizeErrorMessage(error, "Generation failed") },
-      { status: 400 }
+      { error: isValidation ? detail : "Something went wrong generating that. Try again." },
+      { status: isValidation ? 400 : 500 }
     );
   }
 }

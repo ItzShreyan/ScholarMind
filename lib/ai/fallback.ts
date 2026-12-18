@@ -1,3 +1,19 @@
+/**
+ * Non-streaming generation with a real fallback chain.
+ *
+ * The old chain asked *every* provider regardless of configuration, so a
+ * deployment with only OpenRouter still spent time calling Together and
+ * Gemini and then reported "Missing TOGETHER_API_KEY" as a failure. That is
+ * not a fallback — it is noise.
+ *
+ * This version:
+ *   - only includes providers whose key is actually configured,
+ *   - skips a provider that recently failed (see `providers/health.ts`),
+ *   - classifies each failure so a 404 and a 429 are handled differently,
+ *   - turns the final failure into a typed, student-safe error, while the
+ *     detailed reasons stay in the server log.
+ */
+
 import { createHash } from "crypto";
 import { AIRequest } from "@/types";
 import { getCached, setCached } from "@/lib/cache";
@@ -13,6 +29,15 @@ import { selectProvider } from "@/lib/ai/router";
 import { normalizeAIText, normalizeErrorMessage } from "@/lib/ai/util";
 import { extractStructuredOutput, looksLikeReasoningLeak } from "@/lib/ai/strip-reasoning";
 import { hasOpenRouterKey } from "@/lib/ai/openrouter-keys";
+import {
+  classifyProviderFailure,
+  classifyThrownError,
+  statusFromError,
+  studentFacingFailure,
+  type ProviderFailureClass
+} from "@/lib/ai/providers/error-class";
+import { isCoolingDown, recordProviderFailure, recordProviderSuccess } from "@/lib/ai/providers/health";
+import { AIServiceError } from "@/lib/ai/errors";
 
 const providers: Record<string, AIProvider> = {
   gemini: geminiProvider,
@@ -24,9 +49,31 @@ const providers: Record<string, AIProvider> = {
   together: togetherProvider
 };
 
-/** Wraps a promise with a hard timeout via AbortController-style race.
- *  Prevents a single hanging provider call from consuming the entire
- *  request budget. */
+function env(value?: string | null) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/** Whether this provider has the credentials to be worth attempting. */
+export function isProviderConfigured(name: string): boolean {
+  switch (name) {
+    case "openrouter_v2":
+      return hasOpenRouterKey();
+    case "gemini":
+      return env(process.env.GEMINI_API_KEY);
+    case "groq":
+    case "groq_v2":
+      return env(process.env.GROQ_API_KEY);
+    case "together":
+      return env(process.env.TOGETHER_API_KEY);
+    case "huggingface":
+      return env(process.env.HUGGINGFACE_API_KEY);
+    case "local":
+      return true;
+    default:
+      return false;
+  }
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   const timeout = new Promise<never>((_, reject) => {
@@ -36,13 +83,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 }
 
 function hasRemoteProviderConfigured() {
-  return (
-    hasOpenRouterKey() ||
-    Boolean(process.env.GROQ_API_KEY?.trim()) ||
-    Boolean(process.env.GEMINI_API_KEY?.trim()) ||
-    Boolean(process.env.TOGETHER_API_KEY?.trim()) ||
-    Boolean(process.env.HUGGINGFACE_API_KEY?.trim())
-  );
+  return ["openrouter_v2", "gemini", "groq", "together", "huggingface"].some(isProviderConfigured);
 }
 
 const remoteOnlyToolActions = new Set([
@@ -58,8 +99,6 @@ const remoteOnlyToolActions = new Set([
 ]);
 
 function inputForProvider(input: AIRequest, provider: AIProvider) {
-  // Both Gemini and OpenRouter accept the original image bytes. Other
-  // providers remain useful text-only fallbacks without false visual context.
   return provider.name === "gemini" || provider.name === "openrouter_v2"
     ? input
     : { ...input, imageAttachments: undefined };
@@ -116,11 +155,59 @@ function isBadResponse(text: string, input: AIRequest): boolean {
     return true;
   }
 
-  if (mode === "notes" && normalized.length >= 50) return false;
-
-  if (normalized.length >= 15) return false;
-
   return false;
+}
+
+/** Summarise the failure classes into the single most useful one. */
+function summariseFailure(failures: ProviderFailureClass[]): ProviderFailureClass {
+  const ordered: ProviderFailureClass[] = ["rate_limit", "timeout", "unavailable", "server", "network", "empty", "not_found", "bad_request", "auth", "credits", "unknown"];
+  for (const candidate of ordered) {
+    if (failures.includes(candidate)) return candidate;
+  }
+  return "unknown";
+}
+
+type AttemptOutcome =
+  | { ok: true; result: { text: string; provider: string } }
+  | { ok: false; failure: ProviderFailureClass; detail: string; status: number | null; retryAfter?: string | null };
+
+async function attemptProvider(provider: AIProvider, input: AIRequest): Promise<AttemptOutcome> {
+  try {
+    const result = await withTimeout(
+      provider.generate(inputForProvider(input, provider)),
+      input.imageAttachments?.length ? 25000 : 20000,
+      provider.name
+    );
+    const normalizedText = extractStructuredOutput(normalizeAIText(result.text));
+    if (normalizedText && !isBadResponse(normalizedText, input)) {
+      return { ok: true, result: { ...result, text: normalizedText } };
+    }
+    return { ok: false, failure: "empty", detail: "bad/empty response", status: null };
+  } catch (error) {
+    const message = normalizeErrorMessage(error);
+    const status = statusFromError(error);
+    const retryAfter = error && typeof error === "object" && "retryAfter" in error
+      ? ((error as { retryAfter?: string | null }).retryAfter ?? null)
+      : null;
+    const classified = classifyProviderFailure({
+      status,
+      detail: message,
+      retryAfter,
+      isTimeoutMessage: /timed out/i.test(message)
+    });
+    // A plain parsing/thrown error without a status falls through to the
+    // thrown classifier for a better guess.
+    const finalClassified = status === null && classified.failure === "unknown"
+      ? classifyThrownError(error)
+      : classified;
+    return {
+      ok: false,
+      failure: finalClassified.failure,
+      detail: finalClassified.detail,
+      status: finalClassified.status,
+      retryAfter
+    };
+  }
 }
 
 export async function generateWithFallback(rawInput: AIRequest) {
@@ -133,7 +220,7 @@ export async function generateWithFallback(rawInput: AIRequest) {
     ? createHash("md5").update(input.imageAttachments.map((image) => image.data).join("")).digest("hex").slice(0, 8)
     : "no-images";
   const cacheKey = JSON.stringify({
-    v: 10,
+    v: 11,
     mode: input.mode,
     examMode: input.examMode,
     message: input.message,
@@ -144,40 +231,20 @@ export async function generateWithFallback(rawInput: AIRequest) {
   if (cached) return { text: normalizeAIText(cached), provider: "cache" as const };
 
   if (strictRemote && !hasRemoteProviderConfigured()) {
-    throw new Error(
-      "Study tools require a configured AI provider. Add OPENROUTER_API_KEY, GEMINI_API_KEY, or GROQ_API_KEY in .env.local, then restart the app."
-    );
+    throw new AIServiceError({
+      code: "ai_not_configured",
+      message: "Study tools need an AI provider configured before they can run. Ask the site admin to add an AI provider key.",
+      httpStatus: 503,
+      detail: "No remote AI provider configured (OPENROUTER_API_KEY, GEMINI_API_KEY, GROQ_API_KEY all empty)."
+    });
   }
 
   const selected = selectProvider(input);
   const primary = providers[selected];
-  const failures: string[] = [];
 
-  // Try primary provider first
-  if (primary && !(strictRemote && primary.name === "local")) {
-    try {
-      const result = await withTimeout(
-        primary.generate(inputForProvider(input, primary)),
-        input.imageAttachments?.length ? 25000 : 20000,
-        primary.name
-      );
-      const normalizedText = extractStructuredOutput(normalizeAIText(result.text));
-      if (normalizedText && !isBadResponse(normalizedText, input)) {
-        setCached(cacheKey, normalizedText);
-        return { ...result, text: normalizedText };
-      }
-      failures.push(`${primary.name}: bad/empty response`);
-    } catch (err) {
-      failures.push(`${primary?.name || "primary"}: ${normalizeErrorMessage(err)}`);
-    }
-  }
-
-  // Fallback chain — try all available providers including local
-  const openrouterConfigured = hasOpenRouterKey();
-  const openrouterFirstActions = new Set(["summary", "flashcards", "quiz", "notes", "exam", "chat", "concepts", "hard_mode", "study_plan", "insights"]);
-  const fallbackOrder =
-    input.imageAttachments?.length
-      ? [
+  // Ordered attempt list: primary first, then configured fallbacks.
+  const fallbackOrder: AIProvider[] = input.imageAttachments?.length
+    ? [
         providers.openrouter_v2,
         providers.gemini,
         providers.groq_v2,
@@ -185,8 +252,8 @@ export async function generateWithFallback(rawInput: AIRequest) {
         providers.together,
         providers.huggingface
       ]
-      : strictRemote
-        ? [
+    : strictRemote
+      ? [
           providers.openrouter_v2,
           providers.groq_v2,
           providers.groq,
@@ -194,42 +261,74 @@ export async function generateWithFallback(rawInput: AIRequest) {
           providers.together,
           providers.huggingface
         ]
-        : openrouterConfigured && openrouterFirstActions.has(String(input.action))
-          ? [providers.openrouter_v2, providers.local]
-          : [
-            providers.groq_v2,
-            providers.groq,
-            providers.gemini,
-            providers.openrouter_v2,
-            providers.together,
-            providers.huggingface,
-            providers.local
-          ];
+      : [
+          providers.groq_v2,
+          providers.groq,
+          providers.gemini,
+          providers.openrouter_v2,
+          providers.together,
+          providers.huggingface,
+          providers.local
+        ];
 
-  for (const provider of fallbackOrder) {
-    if (!provider || provider.name === primary?.name) continue;
-    if (strictRemote && provider.name === "local") continue;
-
-    try {
-      const result = await withTimeout(
-        provider.generate(inputForProvider(input, provider)),
-        input.imageAttachments?.length ? 25000 : 20000,
-        provider.name
-      );
-      const normalizedText = extractStructuredOutput(normalizeAIText(result.text));
-      if (normalizedText && !isBadResponse(normalizedText, input)) {
-        setCached(cacheKey, normalizedText);
-        return { ...result, text: normalizedText };
-      }
-      failures.push(`${provider.name}: bad/empty response`);
-    } catch (error) {
-      failures.push(`${provider.name}: ${normalizeErrorMessage(error)}`);
-    }
+  const ordered: AIProvider[] = [];
+  const seen = new Set<string>();
+  for (const candidate of [primary, ...fallbackOrder]) {
+    if (!candidate || seen.has(candidate.name)) continue;
+    seen.add(candidate.name);
+    if (!isProviderConfigured(candidate.name)) continue;
+    if (strictRemote && candidate.name === "local") continue;
+    ordered.push(candidate);
   }
 
-  const failureDetails = failures.slice(0, 5).join(" | ");
-  const errorMessage = strictRemote
-    ? `Study tools require a live AI response. All providers failed: ${failureDetails}. Try again in a moment or check your API keys.`
-    : `All AI providers failed: ${failureDetails}. Try again or enable an AI provider in .env.local.`;
-  throw new Error(errorMessage);
+  if (!ordered.length) {
+    throw new AIServiceError({
+      code: "ai_not_configured",
+      message: "Study tools need an AI provider configured before they can run. Ask the site admin to add an AI provider key.",
+      httpStatus: 503,
+      detail: "No configured provider passed the allow-list for this request."
+    });
+  }
+
+  const failures: string[] = [];
+  const failureClasses: ProviderFailureClass[] = [];
+
+  for (const provider of ordered) {
+    if (isCoolingDown(provider.name)) {
+      failures.push(`${provider.name}: cooling down`);
+      continue;
+    }
+
+    const outcome = await attemptProvider(provider, input);
+    if (outcome.ok) {
+      recordProviderSuccess(provider.name);
+      setCached(cacheKey, outcome.result.text);
+      return outcome.result;
+    }
+
+    failures.push(`${provider.name}: ${outcome.detail}`);
+    failureClasses.push(outcome.failure);
+    recordProviderFailure(provider.name, outcome.failure, {
+      reason: outcome.detail
+    });
+  }
+
+  // Log the detail server-side only. The student gets a short, honest message.
+  console.error("ai_generation_all_providers_failed", {
+    action: input.action,
+    mode: input.mode,
+    failures: failures.slice(0, 6)
+  });
+
+  const representative = summariseFailure(failureClasses);
+  const safe = studentFacingFailure(representative);
+
+  throw new AIServiceError({
+    code: safe.code,
+    message: strictRemote
+      ? "Study tools could not reach a working AI provider right now. Your sources are safe — press generate again in a moment."
+      : safe.message,
+    httpStatus: safe.httpStatus,
+    detail: failures.join(" | ")
+  });
 }

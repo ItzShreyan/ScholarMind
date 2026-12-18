@@ -19,6 +19,9 @@ export type FileItem = {
   file_type: string;
   storage_path: string;
   source_enabled?: boolean;
+  /** Present once `migration_file_extraction_status.sql` has been applied. */
+  extraction_status?: "pending" | "processing" | "ready" | "failed";
+  extraction_error?: string | null;
 };
 
 export type ChatCitation = {

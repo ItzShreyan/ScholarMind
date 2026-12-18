@@ -34,6 +34,7 @@ import {
 } from "@/lib/ai/research-intent";
 import { researchWeb, type WebCitation } from "@/lib/ai/web-research";
 import { researchWebDeep } from "@/lib/ai/deep-research";
+import { studentFacingFailure, type ProviderFailureClass } from "@/lib/ai/providers/error-class";
 
 function normalizeHistory(history: unknown): Array<{ role: "user" | "assistant"; content: string }> {
   if (!Array.isArray(history)) return [];
@@ -162,7 +163,8 @@ export async function POST(req: Request) {
      * counts as evidence. A client sending something unrecognised gets the
      * default rather than a failed request.
      */
-    const modeInstruction = learningModeInstruction(normalizeLearningMode(input?.learningMode));
+    const learningModeId = normalizeLearningMode(input?.learningMode);
+    const modeInstruction = learningModeInstruction(learningModeId);
 
     /*
      * Model selection.
@@ -199,7 +201,11 @@ export async function POST(req: Request) {
      * Failure or timeout is never an error: the answer simply proceeds without
      * web evidence, and the meta says what actually happened.
      */
-    const webSearchMode: WebSearchMode = normalizeWebSearchMode(input?.webSearchMode);
+    // Research mode is an explicit request for sources: when the student
+    // chose it but left web search on Auto, a quick search runs.
+    const rawWebSearchMode: WebSearchMode = normalizeWebSearchMode(input?.webSearchMode);
+    const webSearchMode: WebSearchMode =
+      rawWebSearchMode === "auto" && learningModeId === "research" ? "on" : rawWebSearchMode;
     const researchPlan = planWebResearch(webSearchMode, message, {
       hasSourceContext: Boolean(context.trim())
     });
@@ -312,6 +318,8 @@ export async function POST(req: Request) {
      * we can still return a JSON 400 and release the reserved usage, instead of
      * opening a 200 stream that immediately dies.
      */
+    const correlationId = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}`;
+
     const iterator = streamChatCompletion({
       messages,
       models,
@@ -320,19 +328,42 @@ export async function POST(req: Request) {
       temperature: 0.35,
       maxTokens: 1400,
       includeReasoning: resolved.tier !== "vision" || hasImages,
-      referer: getSiteUrl()
+      referer: getSiteUrl(),
+      // Interactive Flash/Study requests prefer the fastest provider route;
+      // Pro keeps headroom for reasoning.
+      sort: resolved.tier === "flash" ? "throughput" : undefined,
+      allowFallbacks: true,
+      maxKeyAttempts: 3,
+      onFailure: (info) => {
+        console.warn("openrouter_stream_failure", {
+          correlationId,
+          userId: user.id,
+          model: info.model,
+          failure: info.failure,
+          status: info.status,
+          detail: info.detail.slice(0, 160)
+        });
+      }
     });
 
     const first = await iterator.next();
 
-    const firstFailure = first.done
-      ? "The AI stream ended before producing anything."
-      : first.value.type === "error"
-        ? first.value.message
-        : null;
+    const firstFailure =
+      first.done
+        ? { message: studentFacingFailure("empty").message, code: "ai_unavailable", failure: "empty" as ProviderFailureClass }
+        : first.value.type === "error"
+          ? first.value
+          : null;
 
     if (firstFailure) {
-      if (geminiConfigured) {
+      console.error("chat_stream_failed_before_first_token", {
+        correlationId,
+        userId: user.id,
+        failure: firstFailure.failure,
+        code: firstFailure.code
+      });
+
+      if (geminiConfigured && firstFailure.failure !== "timeout" && firstFailure.code !== "aborted") {
         return await respondWithGeminiFallback({
           userId: user.id,
           message,
@@ -341,12 +372,16 @@ export async function POST(req: Request) {
           history,
           vision,
           releaseUsage,
-          priorFailure: firstFailure
+          priorFailure: firstFailure.message
         });
       }
 
       await releaseUsage();
-      return NextResponse.json({ error: firstFailure }, { status: 400 });
+      const safe = studentFacingFailure(firstFailure.failure);
+      return NextResponse.json(
+        { error: firstFailure.message || safe.message, code: firstFailure.code || safe.code },
+        { status: safe.httpStatus }
+      );
     }
 
     /*
@@ -499,9 +534,11 @@ async function respondWithGeminiFallback({
       message: detail
     });
     await releaseUsage();
+    // Never surface raw provider detail to the student — keep it in the log.
+    const safe = studentFacingFailure("unavailable");
     return NextResponse.json(
-      { error: priorFailure ? `${priorFailure} | gemini: ${detail}` : `gemini: ${detail}` },
-      { status: 400 }
+      { error: priorFailure || safe.message, code: safe.code },
+      { status: safe.httpStatus }
     );
   }
 }

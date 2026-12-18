@@ -3,7 +3,13 @@ import { buildPrompt } from "@/lib/ai/prompt";
 import { AIRequest } from "@/types";
 import { fetchWithTimeout } from "@/lib/ai/providers/shared";
 import { normalizeAIText, normalizeErrorMessage } from "@/lib/ai/util";
-import { getOpenRouterKeys, isOpenRouterKeyLimitError } from "@/lib/ai/openrouter-keys";
+import { getOpenRouterKeys } from "@/lib/ai/openrouter-keys";
+import {
+  classifyProviderFailure,
+  classifyThrownError,
+  providerHttpError
+} from "@/lib/ai/providers/error-class";
+import { isCoolingDown, recordProviderFailure, recordProviderSuccess } from "@/lib/ai/providers/health";
 import {
   buildOpenRouterContent,
   type OpenRouterContent
@@ -79,8 +85,10 @@ export async function describeWorkspaceScreenshot({
     if (!res.ok) {
       const details = normalizeErrorMessage(await res.text(), `OpenRouter vision failed: ${res.status}`);
       failures.push(`key ${index + 1}: ${details}`);
-      if (index < apiKeys.length - 1 && isOpenRouterKeyLimitError(res.status, details)) continue;
-      throw new Error(details);
+      const classified = classifyProviderFailure({ status: res.status, detail: details });
+      if (index < apiKeys.length - 1 && classified.rotateKey) continue;
+      recordProviderFailure("openrouter", classified.failure, { model: VISION_MODEL.id, reason: classified.detail });
+      throw providerHttpError(details, res.status);
     }
 
     const data = (await res.json()) as {
@@ -153,16 +161,25 @@ export const openrouterProviderV2: AIProvider = {
     const timeoutMs = input.action === "notes" || input.action === "exam" ? 18000 : 12000;
 
     const failures: string[] = [];
+    const maxKeyAttempts = Math.min(apiKeys.length, 3);
+    let lastStatus: number | undefined;
+    let lastReason = "OpenRouter models failed";
 
     for (const model of candidateModels) {
+      if (isCoolingDown("openrouter", model)) {
+        failures.push(`${model}: cooling down`);
+        continue;
+      }
+
       const isVisionModel =
         model.includes("super-vl") ||
         model.includes("nano-omni") ||
         model.includes("gemma");
 
       const messages = buildMessagesForModel(input, isVisionModel);
+      let modelFailed = false;
 
-      for (const [keyIndex, apiKey] of apiKeys.entries()) {
+      for (const [keyIndex, apiKey] of apiKeys.slice(0, maxKeyAttempts).entries()) {
         try {
           const res = await fetchWithTimeout(
             "https://openrouter.ai/api/v1/chat/completions",
@@ -179,7 +196,8 @@ export const openrouterProviderV2: AIProvider = {
                 messages,
                 temperature,
                 max_tokens: maxTokens,
-                include_reasoning: false
+                include_reasoning: false,
+                provider: { sort: "throughput", allow_fallbacks: true }
               })
             },
             timeoutMs
@@ -187,11 +205,19 @@ export const openrouterProviderV2: AIProvider = {
 
           if (!res.ok) {
             const details = normalizeErrorMessage(await res.text(), `OpenRouter V2 failed: ${res.status}`);
-            failures.push(`${model} key ${keyIndex + 1}: ${details}`);
-            if (keyIndex < apiKeys.length - 1 && isOpenRouterKeyLimitError(res.status, details)) {
+            const classified = classifyProviderFailure({
+              status: res.status,
+              detail: details,
+              retryAfter: res.headers.get("retry-after")
+            });
+            failures.push(`${model} key ${keyIndex + 1}: ${classified.detail}`);
+            lastStatus = res.status;
+            lastReason = classified.detail;
+            if (keyIndex < maxKeyAttempts - 1 && classified.rotateKey) {
               continue;
             }
-            // For rate limit (429) or model error, immediately try the next model
+            modelFailed = true;
+            recordProviderFailure("openrouter", classified.failure, { model, reason: classified.detail });
             break;
           }
 
@@ -200,15 +226,25 @@ export const openrouterProviderV2: AIProvider = {
           };
           const rawText = normalizeAIText(data?.choices?.[0]?.message?.content);
           if (rawText) {
+            recordProviderSuccess("openrouter", model);
             return { provider: "openrouter_v2" as const, text: rawText };
           }
           failures.push(`${model}: empty content received`);
+          modelFailed = true;
+          recordProviderFailure("openrouter", "empty", { model, reason: "empty content received" });
         } catch (error) {
-          failures.push(`${model}: ${normalizeErrorMessage(error)}`);
+          const classified = classifyThrownError(error);
+          failures.push(`${model}: ${classified.detail}`);
+          lastReason = classified.detail;
+          modelFailed = true;
+          recordProviderFailure("openrouter", classified.failure, { model, reason: classified.detail });
+          break;
         }
       }
+
+      if (modelFailed) continue;
     }
 
-    throw new Error(`OpenRouter models failed. ${failures.join(" | ")}`);
+    throw providerHttpError(`OpenRouter models failed: ${lastReason}`, lastStatus);
   }
 };

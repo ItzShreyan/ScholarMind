@@ -1339,3 +1339,82 @@ html[data-motion="off"] .auth-spin {
 html[data-motion="off"] .entry {
   display: none;
 }
+/* ---- Auth theme toggle -------------------------------------------------
+   Top-right of the gateway. Default appearance is the dark gate; the toggle
+   flips the shared `html.light` class so the choice persists into the app.
+   ----------------------------------------------------------------------- */
+
+.auth-theme-toggle {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 999px;
+  border: 1px solid rgba(241, 237, 228, 0.18);
+  background: rgba(8, 13, 18, 0.55);
+  color: var(--scene-ivory, #f1ede4);
+  backdrop-filter: blur(10px);
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+  cursor: pointer;
+}
+
+.auth-theme-toggle:hover {
+  border-color: rgba(220, 165, 102, 0.55);
+  color: var(--scene-amber-light, #e9ce9a);
+}
+
+.auth-theme-toggle:focus-visible {
+  outline: 2px solid var(--scene-amber, #dca566);
+  outline-offset: 2px;
+}
+
+/* ---- Light gateway -----------------------------------------------------
+   Not an inversion: the ink gate becomes a warm ivory reading world with
+   dark ink type, while the right-hand paper panel keeps its editorial look.
+   ----------------------------------------------------------------------- */
+
+html.light .auth-page {
+  --scene-ink: #f4efe6;
+  --scene-deep: #ebe4d7;
+  --scene-raised: #ffffff;
+  --scene-stone: #c9bfae;
+  --scene-amber: #9c6c34;
+  --scene-amber-light: #82562a;
+  --scene-blue: #2f6f8f;
+  --scene-mint: #3f7a63;
+  --scene-ivory: #18212a;
+  background: var(--scene-ink);
+}
+
+html.light .auth-theme-toggle {
+  border-color: rgba(24, 33, 42, 0.16);
+  background: rgba(255, 253, 249, 0.8);
+  color: #18212a;
+}
+
+html.light .auth-scene {
+  background:
+    radial-gradient(ellipse 78% 52% at 50% 18%, rgba(220, 165, 102, 0.2), transparent 68%),
+    radial-gradient(ellipse 90% 60% at 50% 104%, rgba(136, 183, 206, 0.2), transparent 72%),
+    linear-gradient(178deg, #faf6ef 0%, #f1ede4 52%, #e6ded0 100%);
+}
+
+html.light .auth-scene::before {
+  opacity: 0.35;
+}
+
+/* Keep the selected/active amber readable on the ivory scene. */
+html.light .auth-scene [data-active="true"] {
+  color: #6f4a1f;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-theme-toggle {
+    transition: none;
+  }
+}

@@ -1722,3 +1722,45 @@ html[data-motion="off"] .scroll-travel {
 html:not([data-motion="full"]) .starburst {
   animation: none;
 }
+/* ===========================================================================
+ * LIGHT THEME · LEGACY ALPHA BRIDGE
+ * ---------------------------------------------------------------------------
+ * `StudyWorkspace` predates the token system and paints hundreds of surfaces
+ * with `bg-white/10`, `border-white/12`, `text-white/70` and friends. On ivory
+ * those read as invisible glass: white on near-white, text at 30% contrast.
+ *
+ * Rather than rewrite every call site (and risk missing a state), the same
+ * utility class names are re-pointed here to ink-based alphas under
+ * `html.light` only. In the dark theme nothing changes: these selectors are
+ * scoped, so the ink product shell is untouched.
+ *
+ * The values mirror the existing surface ramp — `bg-white/10` becomes the same
+ * 6% ink wash as `--surface-border`, and text alphas map onto `--text-1/2/3`.
+ * ========================================================================= */
+
+html.light :where(.bg-white\/6) { background-color: rgba(24, 33, 42, 0.04); }
+html.light :where(.bg-white\/8) { background-color: rgba(24, 33, 42, 0.05); }
+html.light :where(.bg-white\/10) { background-color: rgba(24, 33, 42, 0.06); }
+html.light :where(.bg-white\/12) { background-color: rgba(24, 33, 42, 0.07); }
+html.light :where(.bg-white\/14) { background-color: rgba(24, 33, 42, 0.08); }
+html.light :where(.bg-white\/16) { background-color: rgba(24, 33, 42, 0.09); }
+html.light :where(.bg-white\/18) { background-color: rgba(24, 33, 42, 0.1); }
+
+html.light :where(.border-white\/10) { border-color: rgba(24, 33, 42, 0.1); }
+html.light :where(.border-white\/12) { border-color: rgba(24, 33, 42, 0.12); }
+html.light :where(.border-white\/14) { border-color: rgba(24, 33, 42, 0.14); }
+html.light :where(.border-white\/16) { border-color: rgba(24, 33, 42, 0.16); }
+html.light :where(.border-white\/20) { border-color: rgba(24, 33, 42, 0.2); }
+html.light :where(.border-white\/40) { border-color: rgba(24, 33, 42, 0.32); }
+
+html.light :where(.text-white) { color: var(--text-1); }
+html.light :where(.text-white\/40) { color: rgba(24, 33, 42, 0.5); }
+html.light :where(.text-white\/50) { color: rgba(24, 33, 42, 0.58); }
+html.light :where(.text-white\/60) { color: rgba(24, 33, 42, 0.66); }
+html.light :where(.text-white\/70) { color: rgba(24, 33, 42, 0.74); }
+html.light :where(.text-white\/80) { color: rgba(24, 33, 42, 0.82); }
+html.light :where(.text-white\/85) { color: rgba(24, 33, 42, 0.86); }
+
+/* Glass panels that use a black overlay for depth invert to a soft wash. */
+html.light :where(.bg-black\/10) { background-color: rgba(24, 33, 42, 0.05); }
+html.light :where(.bg-black\/20) { background-color: rgba(24, 33, 42, 0.08); }
