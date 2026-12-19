@@ -80,7 +80,9 @@ export function AuthField({
         <p className="auth-error" id={errorId} role="alert">
           {error}
         </p>
-      ) : hint ? (
+      ) : null}
+
+      {hint ? (
         <div className="auth-hint" id={hintId}>
           {hint}
         </div>

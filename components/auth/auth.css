@@ -20,23 +20,19 @@
   --scene-mint: #8fc2ac;
   --scene-ivory: #f1ede4;
 
-  --paper: #faf8f3;
-  --paper-raise: #ffffff;
-  --paper-line: rgba(24, 33, 42, 0.1);
-  --paper-line-strong: rgba(24, 33, 42, 0.18);
-  --paper-ink: #18212a;
-  --paper-soft: #4b5761;
-  --paper-muted: #77818a;
-  --paper-amber: #9c6c34;
-  --paper-amber-soft: rgba(156, 108, 52, 0.1);
-  --paper-danger: #a83f33;
+  /* Dark-mode default for the right-hand auth form panel */
+  --paper: #0d151d;
+  --paper-raise: #131f2a;
+  --paper-line: rgba(241, 237, 228, 0.11);
+  --paper-line-strong: rgba(241, 237, 228, 0.2);
+  --paper-ink: #f1ede4;
+  --paper-soft: rgba(241, 237, 228, 0.76);
+  --paper-muted: rgba(241, 237, 228, 0.52);
+  --paper-amber: #dca566;
+  --paper-amber-soft: rgba(220, 165, 102, 0.14);
+  --paper-danger: #f08a7e;
 
   position: relative;
-  /*
-   * One viewport, minus the site announcement banner that streams in above the
-   * page (measured by `useBannerOffset`). With no banner the fallback is 0 and
-   * this is the same 100svh it always was.
-   */
   min-height: calc(100svh - var(--banner-offset, 0px));
   background: var(--scene-ink);
   color: var(--paper-ink);
@@ -360,7 +356,7 @@
  * Views that set their own top margin later in this file still win, so the
  * forms keep their slightly larger lead-in.
  */
-.auth-panel__support + * {
+.auth-panel__support+* {
   margin-top: 1.5rem;
 }
 
@@ -645,6 +641,7 @@
   color: var(--paper-muted);
   font-weight: 500;
 }
+
 /* ---- Primary action ---------------------------------------------------- */
 
 .auth-submit {
@@ -823,7 +820,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-  margin-top: 0.15rem;
+  margin-top: 0.25rem;
 }
 
 .pw__track {
@@ -835,15 +832,11 @@
 .pw__seg {
   height: 4px;
   border-radius: 2px;
-  background: rgba(24, 33, 42, 0.09);
+  background: var(--paper-line-strong);
   overflow: hidden;
 }
 
 .pw__fill {
-  /*
-   * A <span> is inline by default, and width/height/transform do not apply to
-   * inline boxes — without this the segments stayed empty at any score.
-   */
   display: block;
   height: 100%;
   width: 100%;
@@ -861,19 +854,34 @@
   color: var(--paper-muted);
 }
 
+.pw__count {
+  font-variant-numeric: tabular-nums;
+}
+
 .pw__label {
   font-weight: 600;
 }
 
-.pw__label[data-score="1"] { color: #a83f33; }
-.pw__label[data-score="2"] { color: #96631c; }
-.pw__label[data-score="3"] { color: #2f6f8f; }
-.pw__label[data-score="4"] { color: #2f6b52; }
+.pw__label[data-score="1"] {
+  color: #c45143;
+}
+
+.pw__label[data-score="2"] {
+  color: #b57c29;
+}
+
+.pw__label[data-score="3"] {
+  color: #3e8cb0;
+}
+
+.pw__label[data-score="4"] {
+  color: #3c8a69;
+}
 
 .pw__reqs {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem 0.75rem;
+  gap: 0.4rem 0.85rem;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -882,38 +890,44 @@
 .pw__req {
   display: inline-flex;
   align-items: center;
-  gap: 0.3rem;
+  gap: 0.35rem;
   font-size: 0.6875rem;
-  line-height: 1.4;
+  line-height: 1.2;
   color: var(--paper-muted);
+  transition: color 160ms ease;
 }
 
 .pw__req[data-met="true"] {
+  color: #5ca987;
+}
+
+html.light .pw__req[data-met="true"] {
   color: #2f6b52;
 }
 
 .pw__req-mark {
-  display: grid;
-  place-items: center;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 1px solid currentColor;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  border: 1.25px solid currentColor;
+  flex-shrink: 0;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.pw__req-check {
+  display: block;
+  width: 10px;
+  height: 10px;
   flex-shrink: 0;
 }
 
 .pw__req[data-met="true"] .pw__req-mark {
-  background: currentColor;
-  color: #2f6b52;
-}
-
-.pw__req[data-met="true"] .pw__req-mark::after {
-  content: "";
-  width: 5px;
-  height: 3px;
-  border-left: 1.5px solid #fff;
-  border-bottom: 1.5px solid #fff;
-  transform: rotate(-45deg) translateY(-1px);
+  background: #2f6b52;
+  border-color: #2f6b52;
+  color: #ffffff;
 }
 
 /* ---- Email chip (verification screens) -------------------------------- */
@@ -945,7 +959,7 @@
   flex-wrap: wrap;
 }
 
-.auth-actions--row > * {
+.auth-actions--row>* {
   flex: 1 1 10rem;
 }
 
@@ -1000,6 +1014,7 @@
 /* ---- Mobile / tablet --------------------------------------------------- */
 
 @media (max-width: 1023px) {
+
   /*
    * The world becomes a short band above the form, not a shrunken copy of the
    * desktop composition. The band is a fixed height and the photograph inside
@@ -1057,6 +1072,7 @@
 /* ---- Reduced motion ---------------------------------------------------- */
 
 @media (prefers-reduced-motion: reduce) {
+
   .auth-submit__sheen,
   .auth-shell__light {
     display: none;
@@ -1067,6 +1083,7 @@ html[data-motion="off"] .auth-submit__sheen,
 html[data-motion="off"] .auth-shell__light {
   display: none;
 }
+
 /* ==========================================================================
    ADDITIONS — parts added with the redesigned screens
    --------------------------------------------------------------------------
@@ -1219,6 +1236,7 @@ a.auth-submit {
 html[data-motion="off"] .auth-spin {
   animation: none;
 }
+
 /* ==========================================================================
    THE OPENING — the gate draws itself apart on first paint
    --------------------------------------------------------------------------
@@ -1286,12 +1304,10 @@ html[data-motion="off"] .auth-spin {
   width: 40vw;
   max-width: 520px;
   transform: translateX(-50%);
-  background: radial-gradient(
-    ellipse 42% 62% at 50% 50%,
-    rgba(220, 165, 102, 0.22),
-    rgba(220, 165, 102, 0.06) 46%,
-    transparent 72%
-  );
+  background: radial-gradient(ellipse 42% 62% at 50% 50%,
+      rgba(220, 165, 102, 0.22),
+      rgba(220, 165, 102, 0.06) 46%,
+      transparent 72%);
   pointer-events: none;
 }
 
@@ -1304,13 +1320,11 @@ html[data-motion="off"] .auth-spin {
   width: 1px;
   margin-left: -0.5px;
   transform-origin: 50% 0;
-  background: linear-gradient(
-    180deg,
-    rgba(233, 206, 154, 0) 0%,
-    rgba(233, 206, 154, 0.85) 38%,
-    rgba(220, 165, 102, 0.55) 72%,
-    rgba(233, 206, 154, 0) 100%
-  );
+  background: linear-gradient(180deg,
+      rgba(233, 206, 154, 0) 0%,
+      rgba(233, 206, 154, 0.85) 38%,
+      rgba(220, 165, 102, 0.55) 72%,
+      rgba(233, 206, 154, 0) 100%);
   pointer-events: none;
 }
 
@@ -1339,6 +1353,7 @@ html[data-motion="off"] .auth-spin {
 html[data-motion="off"] .entry {
   display: none;
 }
+
 /* ---- Auth theme toggle -------------------------------------------------
    Top-right of the gateway. Default appearance is the dark gate; the toggle
    flips the shared `html.light` class so the choice persists into the app.
@@ -1373,44 +1388,228 @@ html[data-motion="off"] .entry {
   outline-offset: 2px;
 }
 
-/* ---- Light gateway -----------------------------------------------------
-   Not an inversion: the ink gate becomes a warm ivory reading world with
-   dark ink type, while the right-hand paper panel keeps its editorial look.
-   ----------------------------------------------------------------------- */
+/* ---- Deliberate Light Mode (warm ivory editorial panel, crisp gateway) -- */
 
 html.light .auth-page {
-  --scene-ink: #f4efe6;
-  --scene-deep: #ebe4d7;
-  --scene-raised: #ffffff;
+  --scene-ink: #efe9dc;
+  --scene-deep: #e6decb;
+  --scene-raised: #fffdf9;
   --scene-stone: #c9bfae;
-  --scene-amber: #9c6c34;
-  --scene-amber-light: #82562a;
-  --scene-blue: #2f6f8f;
-  --scene-mint: #3f7a63;
-  --scene-ivory: #18212a;
-  background: var(--scene-ink);
+  /* Scene overlay text sits over the dark-scrimmed gate photograph, so keep it
+     high-contrast ivory in both themes instead of making it illegible ink. */
+  --scene-ivory: #f5f1e8;
+  --scene-amber: #e2b475;
+  --scene-amber-light: #f0d7a7;
+  --scene-blue: #88b7ce;
+  --scene-mint: #8fc2ac;
+
+  --paper: #f7f3ea;
+  --paper-raise: #fffdf9;
+  --paper-line: rgba(24, 33, 42, 0.11);
+  --paper-line-strong: rgba(24, 33, 42, 0.2);
+  --paper-ink: #18212a;
+  --paper-soft: #43505b;
+  --paper-muted: #66737e;
+  --paper-amber: #94632b;
+  --paper-amber-soft: rgba(148, 99, 43, 0.1);
+  --paper-danger: #a83f33;
+  background: var(--paper);
 }
 
 html.light .auth-theme-toggle {
   border-color: rgba(24, 33, 42, 0.16);
-  background: rgba(255, 253, 249, 0.8);
+  background: rgba(255, 253, 249, 0.88);
   color: #18212a;
 }
 
+html.light .auth-theme-toggle:hover {
+  border-color: rgba(148, 99, 43, 0.45);
+  color: #7c5223;
+}
+
 html.light .auth-scene {
+  background: linear-gradient(178deg, #faf6ef 0%, #f1ede4 52%, #e6ded0 100%);
+  box-shadow: inset -1px 0 0 rgba(24, 33, 42, 0.08);
+}
+
+html.light .auth-panel {
   background:
-    radial-gradient(ellipse 78% 52% at 50% 18%, rgba(220, 165, 102, 0.2), transparent 68%),
-    radial-gradient(ellipse 90% 60% at 50% 104%, rgba(136, 183, 206, 0.2), transparent 72%),
-    linear-gradient(178deg, #faf6ef 0%, #f1ede4 52%, #e6ded0 100%);
+    radial-gradient(ellipse 64% 40% at 88% 0%, rgba(220, 165, 102, 0.12), transparent 62%),
+    radial-gradient(ellipse 60% 44% at 2% 100%, rgba(136, 183, 206, 0.09), transparent 66%),
+    var(--paper);
 }
 
-html.light .auth-scene::before {
-  opacity: 0.35;
+html.light .auth-secondary:hover:not(:disabled) {
+  border-color: rgba(24, 33, 42, 0.3);
+  background: #ffffff;
+  box-shadow: 0 4px 14px rgba(24, 33, 42, 0.06);
 }
 
-/* Keep the selected/active amber readable on the ivory scene. */
-html.light .auth-scene [data-active="true"] {
-  color: #6f4a1f;
+html.light .auth-chip {
+  background: rgba(24, 33, 42, 0.04);
+}
+
+html.light .auth-notice[data-tone="error"] {
+  border-color: rgba(168, 63, 51, 0.24);
+  background: rgba(168, 63, 51, 0.07);
+  color: #8f352b;
+}
+
+html.light .auth-notice[data-tone="success"] {
+  border-color: rgba(47, 107, 82, 0.26);
+  background: rgba(47, 107, 82, 0.07);
+  color: #245742;
+}
+
+html.light .auth-notice[data-tone="info"] {
+  border-color: rgba(47, 111, 143, 0.22);
+  background: rgba(47, 111, 143, 0.07);
+  color: #24556f;
+}
+
+html.light .auth-status--paper[data-tone="mint"] {
+  color: #245742;
+  border-color: rgba(47, 107, 82, 0.3);
+  background: rgba(47, 107, 82, 0.08);
+}
+
+html.light .entry__leaf {
+  background:
+    radial-gradient(ellipse 90% 60% at 50% 46%, rgba(180, 130, 70, 0.09), transparent 70%),
+    linear-gradient(180deg, #faf6ef 0%, #f1ede4 58%, #e6ded0 100%);
+}
+
+/* Dark-mode contrast polish for paper-side chips, notices, secondary buttons */
+html:not(.light) .auth-chip {
+  background: rgba(241, 237, 228, 0.06);
+}
+
+html:not(.light) .auth-secondary:hover:not(:disabled) {
+  border-color: rgba(241, 237, 228, 0.3);
+  background: #1a2936;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+}
+
+html:not(.light) .auth-notice[data-tone="error"] {
+  border-color: rgba(240, 138, 126, 0.28);
+  background: rgba(168, 63, 51, 0.16);
+  color: #f8b4ac;
+}
+
+html:not(.light) .auth-notice[data-tone="success"] {
+  border-color: rgba(143, 194, 172, 0.3);
+  background: rgba(63, 122, 99, 0.18);
+  color: #b4e2ce;
+}
+
+html:not(.light) .auth-notice[data-tone="info"] {
+  border-color: rgba(136, 183, 206, 0.28);
+  background: rgba(47, 111, 143, 0.18);
+  color: #b8dce9;
+}
+
+html:not(.light) .auth-sent__mark {
+  background: rgba(143, 194, 172, 0.16);
+  color: #9bd0b9;
+}
+
+html:not(.light) .auth-sent--warn .auth-sent__mark {
+  background: rgba(240, 138, 126, 0.16);
+  color: #f08a7e;
+}
+
+html:not(.light) .auth-status--paper {
+  background: rgba(241, 237, 228, 0.06);
+}
+
+html:not(.light) .auth-status--paper[data-tone="mint"] {
+  color: #9bd0b9;
+  border-color: rgba(143, 194, 172, 0.32);
+  background: rgba(143, 194, 172, 0.12);
+}
+
+html:not(.light) .auth-panel {
+  scrollbar-color: rgba(241, 237, 228, 0.2) transparent;
+}
+
+html:not(.light) .auth-panel::-webkit-scrollbar-thumb {
+  background: rgba(241, 237, 228, 0.16);
+}
+
+/* ---- 4-stage cinematic gate-unlocking overlay -------------------------- */
+.verify-cinema {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background:
+    radial-gradient(ellipse 68% 58% at 50% 48%, rgba(220, 165, 102, 0.16), transparent 68%),
+    radial-gradient(ellipse 90% 80% at 50% 100%, rgba(16, 25, 34, 0.96), #060a0f 75%);
+  color: #f5f1e8;
+  overflow: hidden;
+}
+
+.verify-cinema__stage {
+  position: relative;
+  width: min(560px, 92vw);
+  aspect-ratio: 4 / 3;
+  display: grid;
+  place-items: center;
+}
+
+.verify-cinema__gate {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.verify-cinema__copy {
+  position: relative;
+  z-index: 2;
+  text-align: center;
+  margin-top: 1rem;
+  max-width: 28rem;
+}
+
+.verify-cinema__preview {
+  position: absolute;
+  inset: 14% 12%;
+  border-radius: 20px;
+  border: 1px solid rgba(233, 206, 154, 0.35);
+  background: linear-gradient(160deg, rgba(16, 26, 36, 0.94), rgba(10, 17, 24, 0.98));
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55), 0 0 60px rgba(220, 165, 102, 0.22);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1.5rem;
+}
+
+.verify-cinema__skip {
+  position: fixed;
+  top: 1.25rem;
+  right: 1.25rem;
+  z-index: 130;
+  border-radius: 9999px;
+  border: 1px solid rgba(245, 241, 232, 0.24);
+  background: rgba(8, 13, 18, 0.65);
+  color: #f5f1e8;
+  padding: 0.45rem 0.95rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.verify-cinema__skip:hover {
+  border-color: rgba(233, 206, 154, 0.65);
+  background: rgba(16, 25, 34, 0.85);
 }
 
 @media (prefers-reduced-motion: reduce) {

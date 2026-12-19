@@ -168,10 +168,21 @@ function summariseFailure(failures: ProviderFailureClass[]): ProviderFailureClas
 }
 
 type AttemptOutcome =
-  | { ok: true; result: { text: string; provider: string } }
+  | {
+      ok: true;
+      result: {
+        text: string;
+        provider: string;
+        model?: string;
+        usage?: import("@/lib/ai/types").AIUsageMeta;
+        latencyMs?: number;
+        fallbackUsed?: boolean;
+      };
+    }
   | { ok: false; failure: ProviderFailureClass; detail: string; status: number | null; retryAfter?: string | null };
 
 async function attemptProvider(provider: AIProvider, input: AIRequest): Promise<AttemptOutcome> {
+  const startedAt = Date.now();
   try {
     const result = await withTimeout(
       provider.generate(inputForProvider(input, provider)),
@@ -180,7 +191,14 @@ async function attemptProvider(provider: AIProvider, input: AIRequest): Promise<
     );
     const normalizedText = extractStructuredOutput(normalizeAIText(result.text));
     if (normalizedText && !isBadResponse(normalizedText, input)) {
-      return { ok: true, result: { ...result, text: normalizedText } };
+      return {
+        ok: true,
+        result: {
+          ...result,
+          text: normalizedText,
+          latencyMs: result.latencyMs ?? Date.now() - startedAt
+        }
+      };
     }
     return { ok: false, failure: "empty", detail: "bad/empty response", status: null };
   } catch (error) {
@@ -228,7 +246,16 @@ export async function generateWithFallback(rawInput: AIRequest) {
     imageHash
   });
   const cached = getCached(cacheKey);
-  if (cached) return { text: normalizeAIText(cached), provider: "cache" as const };
+  if (cached) {
+    return {
+      text: normalizeAIText(cached),
+      provider: "cache" as const,
+      model: undefined as string | undefined,
+      usage: undefined as import("@/lib/ai/types").AIUsageMeta | undefined,
+      latencyMs: 0,
+      fallbackUsed: false
+    };
+  }
 
   if (strictRemote && !hasRemoteProviderConfigured()) {
     throw new AIServiceError({
@@ -293,17 +320,23 @@ export async function generateWithFallback(rawInput: AIRequest) {
   const failures: string[] = [];
   const failureClasses: ProviderFailureClass[] = [];
 
+  let attempts = 0;
   for (const provider of ordered) {
     if (isCoolingDown(provider.name)) {
       failures.push(`${provider.name}: cooling down`);
       continue;
     }
 
+    const isFallback = attempts > 0;
+    attempts += 1;
     const outcome = await attemptProvider(provider, input);
     if (outcome.ok) {
       recordProviderSuccess(provider.name);
       setCached(cacheKey, outcome.result.text);
-      return outcome.result;
+      return {
+        ...outcome.result,
+        fallbackUsed: Boolean(outcome.result.fallbackUsed || isFallback)
+      };
     }
 
     failures.push(`${provider.name}: ${outcome.detail}`);

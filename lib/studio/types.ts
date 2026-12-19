@@ -19,8 +19,8 @@ export type FileItem = {
   file_type: string;
   storage_path: string;
   source_enabled?: boolean;
-  /** Present once `migration_file_extraction_status.sql` has been applied. */
-  extraction_status?: "pending" | "processing" | "ready" | "failed";
+  /** Present once `migration_file_extraction_status.sql` or `migration_final_upgrade.sql` has been applied. */
+  extraction_status?: "pending" | "processing" | "ready" | "partial" | "failed";
   extraction_error?: string | null;
 };
 
@@ -29,6 +29,7 @@ export type ChatCitation = {
   url: string;
   source: string;
   trustLabel: string;
+  excerpt?: string;
 };
 
 /** What the research step actually did, reported by the server. */
@@ -38,6 +39,7 @@ export type ChatResearchMeta = {
   queries: string[];
   domains: string[];
   degraded?: string;
+  tensions?: Array<{ topic?: string; a?: string; b?: string; sourceA?: string; sourceB?: string }>;
   conflicts: number;
 };
 

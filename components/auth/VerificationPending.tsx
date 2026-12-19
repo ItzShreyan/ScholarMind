@@ -6,7 +6,7 @@ import { Clock, ExternalLink, LoaderCircle, MailCheck, RefreshCw } from "lucide-
 import { AuthNoticeBox } from "./AuthNotice";
 import { useAuthClient } from "./hooks/useAuthClient";
 import { useResendCooldown } from "./hooks/useResendCooldown";
-import { normalizeEmail, withAuthTimeout } from "./lib/auth-requests";
+import { displayAuthEmail, normalizeEmail, withAuthTimeout } from "./lib/auth-requests";
 import { buildCallbackUrl, VERIFICATION_SUCCESS_PATH } from "./lib/auth-view-routes";
 import { getWebmailInbox, spamFolderHint } from "./lib/mailbox";
 import { getAuthErrorMessage, logAuthFailure } from "@/lib/auth/error-messages";
@@ -90,10 +90,12 @@ export function VerificationPending({ email, notice, allowMotion, onChangeEmail 
       ? `Resend in ${cooldown.secondsRemaining}s`
       : "Resend verification email";
 
+  const shownAddress = displayAuthEmail(email);
+
   return (
     <>
       <p className="auth-chip" title="The address this link was sent to">
-        {email}
+        {shownAddress}
       </p>
 
       <div className="auth-actions">
@@ -135,7 +137,7 @@ export function VerificationPending({ email, notice, allowMotion, onChangeEmail 
         </span>
         <div>
           <p className="auth-sent__title">Nothing yet?</p>
-          <p className="auth-sent__copy">{spamFolderHint(email)}</p>
+          <p className="auth-sent__copy">{spamFolderHint(shownAddress)}</p>
         </div>
       </div>
 
@@ -143,13 +145,13 @@ export function VerificationPending({ email, notice, allowMotion, onChangeEmail 
         <p className="auth-footer__switch">
           Wrong address?{" "}
           <button type="button" className="auth-link" onClick={onChangeEmail}>
-            Change it
+            Change email
           </button>
         </p>
         <p className="auth-footer__switch">
           Already confirmed?{" "}
           <Link className="auth-link" href="/auth">
-            Sign in
+            Return to sign in
           </Link>
         </p>
       </div>

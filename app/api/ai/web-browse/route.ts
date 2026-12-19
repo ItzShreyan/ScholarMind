@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { assertSafeUrl } from "@/lib/security/ssrf-guard";
+import { ADULT_BLOCK_MESSAGE, isAdultHtmlContent, isAdultUrl } from "@/lib/sources/adult-filter";
+import { getSiteSettings } from "@/lib/site-settings";
 import { pageTextCache } from "@/lib/sources/fetch-cache";
 
 export const runtime = "nodejs";
@@ -32,6 +34,9 @@ async function fetchFollowingRedirects(
   let current = url;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (isAdultUrl(current)) {
+      return { blocked: ADULT_BLOCK_MESSAGE };
+    }
     try {
       await assertSafeUrl(current);
     } catch (error) {
@@ -123,6 +128,9 @@ async function browseDirect(url: string, signal: AbortSignal): Promise<BrowseSuc
   }
 
   const html = await response.text();
+  if (isAdultHtmlContent(html)) {
+    return { kind: "blocked", reason: ADULT_BLOCK_MESSAGE };
+  }
   const title = extractTitle(html, finalUrl);
 
   try {
@@ -163,6 +171,14 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    const siteSettings = await getSiteSettings(supabase);
+    if (!siteSettings.featureFlags.webSearch) {
+      return NextResponse.json(
+        { error: "Web browsing is temporarily paused by the site owner.", code: "feature_disabled" },
+        { status: 403 }
+      );
+    }
+
     const body = (await req.json()) as { url?: string };
     const targetUrl = body?.url?.trim();
     if (!targetUrl) {
@@ -177,6 +193,10 @@ export async function POST(req: Request) {
       }
     } catch {
       return NextResponse.json({ error: "Invalid URL provided." }, { status: 400 });
+    }
+
+    if (isAdultUrl(parsed.toString())) {
+      return NextResponse.json({ error: ADULT_BLOCK_MESSAGE }, { status: 403 });
     }
 
     // Validate the initial URL before consulting the cache, so an unsafe URL is

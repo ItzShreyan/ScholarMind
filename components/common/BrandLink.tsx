@@ -17,8 +17,8 @@ export function BrandLink({ href, subtitle, allowMobileHostShortcut = false }: B
     <Link
       href={href}
       onClick={(event) => {
+        if (!allowMobileHostShortcut) return;
         const mobileHostShortcut =
-          allowMobileHostShortcut &&
           typeof window !== "undefined" &&
           window.matchMedia("(max-width: 767px)").matches;
         if (!event.shiftKey && !mobileHostShortcut) return;
@@ -26,7 +26,7 @@ export function BrandLink({ href, subtitle, allowMobileHostShortcut = false }: B
         router.push("/host");
       }}
       className="flex items-center gap-3"
-      title={allowMobileHostShortcut ? "Shift + click, or tap on mobile, to open the host panel" : "Shift + click to open the host panel"}
+      title={allowMobileHostShortcut ? "Shift + click, or tap on mobile, to open the host panel" : undefined}
     >
       <Logo size={38} variant="icon" />
       <div>

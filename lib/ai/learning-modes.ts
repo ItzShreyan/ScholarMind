@@ -88,6 +88,7 @@ const MODE_IDS = new Set<string>(LEARNING_MODES.map((mode) => mode.id));
 export const DEFAULT_LEARNING_MODE: LearningModeId = "explain";
 
 export function normalizeLearningMode(value: unknown): LearningModeId {
+  if (value === "step_by_step") return "steps";
   return typeof value === "string" && MODE_IDS.has(value) ? (value as LearningModeId) : DEFAULT_LEARNING_MODE;
 }
 

@@ -1,18 +1,23 @@
 /**
- * The generation worker.
+ * The durable generation worker.
  *
- * Runs one job to completion: gathers the studio's sources, calls the
- * generation pipeline, saves the result to `study_tool_results` and links it
- * back on the job row. Every transition is written to the database so the
- * student's UI — which only polls the row — never depends on this request
- * staying alive.
+ * Uses the shared `prepareStudioSources` pipeline (including vision image
+ * attachments!) and enforces token reservation/reconciliation + host feature
+ * flags so background jobs never bypass allowances or miss image sources.
  */
 
 import { after } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { generateWithFallback } from "@/lib/ai/fallback";
 import { isAIServiceError } from "@/lib/ai/errors";
-import { buildStudyContext } from "@/lib/ai/source-context";
+import { prepareStudioSources } from "@/lib/ai/prepared-sources";
+import { getSiteSettings } from "@/lib/site-settings";
+import {
+  estimateRequestReservation,
+  estimateUsagePayload,
+  reconcileTokenUsage,
+  reserveTokenUsage
+} from "@/lib/ai/tokens";
 import { buildToolPrompt, createToolDraft } from "@/lib/studio/tools";
 import { summarizeGeneratedOutput } from "@/lib/studio/text";
 import type { AIAction, FileItem, ToolDraft } from "@/lib/studio/types";
@@ -57,19 +62,38 @@ export async function runGenerationJob({
   userId: string;
   job: GenerationJob;
 }): Promise<void> {
+  const startedAt = Date.now();
+  let reservationId: string | null = null;
+
   try {
+    const siteSettings = await getSiteSettings(supabase);
+    if (!siteSettings.featureFlags.studyTools) {
+      await failGenerationJob(
+        supabase,
+        userId,
+        job.id,
+        "feature_disabled",
+        "Study tool generation is temporarily paused by the site owner."
+      );
+      return;
+    }
+
     await updateJobStage(supabase, userId, job.id, "Preparing sources");
 
-    const { data: fileRows, error: filesError } = await supabase
-      .from("study_files")
-      .select("id, file_name, extracted_text, file_type, storage_path, source_enabled")
-      .eq("user_id", userId)
-      .eq("session_id", job.sessionId);
+    const draft = draftForJob(job);
+    const initialPrompt = buildToolPrompt(draft, []);
 
-    if (filesError) throw filesError;
+    const prepared = await prepareStudioSources({
+      supabase,
+      userId,
+      sessionId: job.sessionId,
+      query: initialPrompt,
+      includeImages: siteSettings.featureFlags.imageAnalysis,
+      maxCharacters: job.action === "notes" ? 20000 : job.action === "exam" ? 14000 : 12000,
+      maxChunks: job.action === "notes" ? 18 : 14
+    });
 
-    const files = ((fileRows ?? []) as FileItem[]).filter((file) => file.source_enabled !== false);
-    if (!files.length) {
+    if (prepared.totalCount === 0) {
       await failGenerationJob(
         supabase,
         userId,
@@ -80,31 +104,116 @@ export async function runGenerationJob({
       return;
     }
 
-    const draft = draftForJob(job);
-    const prompt = buildToolPrompt(draft, files);
-    const context = buildStudyContext(files, prompt, { maxCharacters: 12000, maxChunks: 12 });
+    if (prepared.readyCount === 0 && prepared.imageAttachments.length === 0) {
+      const reason =
+        prepared.warnings[0] || "Source extraction needs attention. Retry extraction or upload a clearer copy.";
+      await failGenerationJob(supabase, userId, job.id, "source_extraction_failed", reason);
+      return;
+    }
 
+    await updateJobStage(
+      supabase,
+      userId,
+      job.id,
+      `Preparing ${prepared.readyCount || prepared.imageAttachments.length} ${
+        (prepared.readyCount || prepared.imageAttachments.length) === 1 ? "source" : "sources"
+      }`
+    );
+
+    const fileLikeList = prepared.sources
+      .filter((s) => s.extractionStatus !== "failed")
+      .map((s) => ({
+        id: s.fileId,
+        file_name: s.fileName,
+        file_type: s.mimeType,
+        storage_path: "",
+        extracted_text: s.extractedText ?? "",
+        source_enabled: true
+      })) as FileItem[];
+
+    const prompt = buildToolPrompt(draft, fileLikeList);
+    const expectedOutput =
+      job.action === "notes" || (job.action === "exam" && job.input.examMode !== "practice") ? 2800 : 1200;
+
+    const reservation = await reserveTokenUsage(supabase, {
+      userId,
+      requestType: "tool",
+      feature: job.action,
+      tier: prepared.imageAttachments.length ? "vision" : "study",
+      jobId: job.id,
+      reservedTokens: estimateRequestReservation({
+        promptText: prompt,
+        contextText: prepared.contextText,
+        expectedOutputTokens: expectedOutput,
+        imageCount: prepared.imageAttachments.length
+      }),
+      limits: {
+        dailyAllowance: siteSettings.tokenDailyAllowance,
+        monthlyAllowance: siteSettings.tokenMonthlyAllowance,
+        globalDailyBudget: siteSettings.globalDailyTokenBudget,
+        globalMonthlyBudget: siteSettings.globalMonthlyTokenBudget,
+        requestsPerMinute: siteSettings.requestsPerMinute
+      }
+    });
+
+    if (!reservation.allowed) {
+      await failGenerationJob(
+        supabase,
+        userId,
+        job.id,
+        reservation.reason,
+        reservation.reason === "global_budget_exhausted"
+          ? "ScholarMind reached its shared AI capacity for now. Try again later."
+          : "Your free AI usage has run out for this window. Check Settings → AI Usage."
+      );
+      return;
+    }
+
+    reservationId = reservation.requestId;
     await updateJobStage(supabase, userId, job.id, "Generating");
 
     const result = await generateWithFallback({
       action: job.action as AIAction,
       prompt,
-      context,
-      examMode: job.action === "exam" ? (job.input.examMode ?? "full") : undefined
+      context: prepared.contextText,
+      examMode: job.action === "exam" ? (job.input.examMode ?? "full") : undefined,
+      imageAttachments: prepared.imageAttachments
     });
 
     const output = typeof result.text === "string" ? result.text : JSON.stringify(result.text || "");
     if (!output.trim()) {
+      await reconcileTokenUsage(supabase, {
+        requestId: reservationId,
+        status: "failed",
+        latencyMs: Date.now() - startedAt,
+        errorClass: "empty"
+      });
       await failGenerationJob(supabase, userId, job.id, "empty", "The provider returned an empty result. Try again.");
       return;
     }
 
+    const usageMeta = result.usage ?? estimateUsagePayload(`${prompt}\n${prepared.contextText}`, output);
+    await reconcileTokenUsage(supabase, {
+      requestId: reservationId,
+      status: "completed",
+      inputTokens: usageMeta.inputTokens,
+      outputTokens: usageMeta.outputTokens,
+      totalTokens: usageMeta.totalTokens,
+      measurement: usageMeta.measurement,
+      model: result.model ?? null,
+      provider: result.provider,
+      tier: prepared.imageAttachments.length ? "vision" : "study",
+      latencyMs: result.latencyMs ?? Date.now() - startedAt,
+      fallbackUsed: Boolean(result.fallbackUsed)
+    });
+
     await updateJobStage(supabase, userId, job.id, "Saving result");
 
     const label = ACTION_LABELS[job.action] || job.action;
-    const resultId = typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? `job-${crypto.randomUUID()}`
-      : `job-${Date.now()}`;
+    const resultId =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? `job-${crypto.randomUUID()}`
+        : `job-${Date.now()}`;
 
     const { error: insertError } = await supabase.from("study_tool_results").insert({
       id: resultId,
@@ -121,6 +230,14 @@ export async function runGenerationJob({
 
     await completeGenerationJob(supabase, userId, job.id, resultId);
   } catch (error) {
+    if (reservationId) {
+      await reconcileTokenUsage(supabase, {
+        requestId: reservationId,
+        status: "failed",
+        latencyMs: Date.now() - startedAt,
+        errorClass: isAIServiceError(error) ? error.code : "generation_failed"
+      });
+    }
     if (isAIServiceError(error)) {
       console.error("generation_job_failed", { jobId: job.id, code: error.code, detail: error.detail.slice(0, 160) });
       await failGenerationJob(supabase, userId, job.id, error.code, error.message);
@@ -139,18 +256,7 @@ export async function runGenerationJob({
     );
   }
 }
-/**
- * Run a job to completion in the background of the current request.
- *
- * `after()` lets the HTTP response finish first while the generation keeps
- * running server-side — so closing the panel, switching tabs or navigating
- * away does not stop it. The claim inside is conditional, so if two requests
- * both schedule the same job only one of them actually generates.
- *
- * If the runtime ends the function mid-generation, the row stays `running`;
- * `isStaleJob` in the job store then lets the next poll resume it, and
- * `MAX_JOB_ATTEMPTS` stops a job that keeps dying from retrying forever.
- */
+
 export function scheduleGenerationJob({
   supabase,
   userId,

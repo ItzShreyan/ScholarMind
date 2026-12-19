@@ -8,6 +8,7 @@ import {
   scheduleFileExtraction
 } from "@/lib/documents/extraction";
 import { formatSupabaseSetupError } from "@/lib/supabase/setup";
+import { getSiteSettings } from "@/lib/site-settings";
 
 export const runtime = "nodejs";
 // Images are persisted immediately and analyzed later by the vision provider,
@@ -205,6 +206,14 @@ export async function POST(req: Request) {
       data: { user }
     } = await supabase.auth.getUser();
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+    const siteSettings = await getSiteSettings(supabase);
+    if (!siteSettings.featureFlags.uploads) {
+      return NextResponse.json(
+        { error: "File uploads are temporarily paused by the site owner.", code: "feature_disabled" },
+        { status: 403 }
+      );
+    }
 
     const form = await req.formData();
     const files = form.getAll("files").filter(isUploadedFile);

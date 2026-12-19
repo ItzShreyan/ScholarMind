@@ -1,7 +1,6 @@
 const sourceMetadataPatterns = [
   /^source:\s.*$/i,
   /^source title:\s.*$/i,
-  /^source url:\s.*$/i,
   /^summary:\s.*$/i,
   /^trust:\s.*$/i,
   /^title:\s.*$/i,
@@ -11,18 +10,10 @@ const sourceMetadataPatterns = [
 ];
 
 const junkLinePatterns = [
-  /^page\s+\d+(\s+of\s+\d+)?$/i,
   /^p\.\s*\d+$/i,
   /^\d+\s*\/\s*\d+$/,
-  /^figure\s+\d+[a-z]?(?::|\s|$)/i,
-  /^fig\.\s*\d+[a-z]?(?::|\s|$)/i,
-  /^image\s+\d+(?::|\s|$)/i,
-  /^illustration(?::|\s|$)/i,
-  /^alt text(?::|\s|$)/i,
-  /^caption(?::|\s|$)/i,
   /^header(?::|\s|$)/i,
   /^footer(?::|\s|$)/i,
-  /^table of contents$/i,
   /^copyright\b/i,
   /^all rights reserved\b/i,
   /^downloaded from\b/i,
@@ -47,25 +38,33 @@ function normalizeWhitespace(text: string) {
     .trim();
 }
 
+function isStructuralLine(trimmed: string): boolean {
+  if (/^\[Page\s+\d+\]$/i.test(trimmed)) return true;
+  if (/^Source URL:\s*https?:\/\//i.test(trimmed)) return true;
+  if (/^(?:Slide|Sheet|Speaker Notes|Section|Chapter|Unit)\b/i.test(trimmed)) return true;
+  if (/^#{1,6}\s+/.test(trimmed)) return true;
+  if (/^\|.*\|$/.test(trimmed)) return true;
+  if (/^(?:[-*•]|\d+[.)])\s+/.test(trimmed)) return true;
+  return false;
+}
+
 function looksLikeArtifact(line: string) {
   const trimmed = line.trim();
   if (!trimmed) return true;
+  // Always keep structural markers (pages, slides, sheets, headings, pipe tables, Source URL)
+  if (isStructuralLine(trimmed)) return false;
   if (sourceMetadataPatterns.some((pattern) => pattern.test(trimmed))) return true;
   if (junkLinePatterns.some((pattern) => pattern.test(trimmed))) return true;
-  if (/https?:\/\/\S+/i.test(trimmed) && trimmed.length < 140) return true;
   if (/^(?:www\.)\S+$/i.test(trimmed)) return true;
-  if (/^\[[^\]]{0,80}\]$/.test(trimmed)) return true;
   if (/^\((?:image|figure|photo|diagram|table|header|footer|caption)[^)]+\)$/i.test(trimmed)) return true;
-  if (/^(?:image|figure|photo|diagram|table|header|footer|caption)\s*[:|-]/i.test(trimmed)) return true;
-  if (/^(?:chapter|section|unit)\s+\d+$/i.test(trimmed)) return true;
-  if (/^[\d.\-_/| ]+$/.test(trimmed)) return true;
-  if (trimmed.length < 3) return true;
+  if (trimmed.length < 2) return true;
 
   const letters = (trimmed.match(/[a-z]/gi) ?? []).length;
   const digits = (trimmed.match(/\d/g) ?? []).length;
   const symbols = (trimmed.match(/[^a-z0-9\s]/gi) ?? []).length;
-  if (!letters && digits > 0) return true;
-  if (symbols > letters * 1.5 && trimmed.length < 80) return true;
+  // Preserve numeric rows containing separators or values inside spreadsheets/tables
+  if (!letters && digits > 0 && trimmed.length < 4 && !/[\t|,./%]/.test(trimmed)) return true;
+  if (symbols > letters * 2 && digits === 0 && trimmed.length < 60) return true;
 
   return false;
 }
@@ -74,13 +73,17 @@ function removeRepeatedFurniture(lines: string[]) {
   const frequency = new Map<string, number>();
 
   lines.forEach((line) => {
-    const normalized = line.trim().toLowerCase();
-    if (!normalized || normalized.length < 4 || normalized.length > 120) return;
+    const trimmed = line.trim();
+    if (!trimmed || isStructuralLine(trimmed)) return;
+    const normalized = trimmed.toLowerCase();
+    if (normalized.length < 4 || normalized.length > 120) return;
     frequency.set(normalized, (frequency.get(normalized) ?? 0) + 1);
   });
 
   return lines.filter((line) => {
-    const normalized = line.trim().toLowerCase();
+    const trimmed = line.trim();
+    if (isStructuralLine(trimmed)) return true;
+    const normalized = trimmed.toLowerCase();
     const count = frequency.get(normalized) ?? 0;
     if (count < 3) return true;
     if (line.length > 90) return true;
@@ -102,13 +105,15 @@ function fixBrokenLines(lines: string[]) {
     }
 
     const previous = merged[merged.length - 1];
+    // Never merge structural lines (pages, slides, sheets, headings, tables, Source URL, bullets)
     if (
       previous &&
       previous !== "" &&
+      !isStructuralLine(previous) &&
+      !isStructuralLine(line) &&
       !/[.!?:]$/.test(previous) &&
       !/^[A-Z][a-z]+:/.test(line) &&
-      !/^(?:-|\*|\d+[.)])\s/.test(line) &&
-      line.length < 140
+      line.length < 120
     ) {
       merged[merged.length - 1] = `${previous} ${line}`.replace(/\s+/g, " ").trim();
       continue;
@@ -121,30 +126,28 @@ function fixBrokenLines(lines: string[]) {
 }
 
 export function cleanStudySourceText(text: string) {
-  const normalized = normalizeWhitespace(
-    text
-      .replace(/(\w)-\n(\w)/g, "$1$2")
-      .replace(/\t/g, " ")
-      .replace(/\b[\w-]+\.(pdf|docx|pptx?|odp|txt|png|jpe?g|xlsx?|ods|csv|md)\b/gi, " ")
-  );
+  const normalized = text
+    .replace(/\u0000/g, " ")
+    .replace(/\r\n/g, "\n")
+    .replace(/(\w)-\n(\w)/g, "$1$2")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 
   if (!normalized) return "";
 
   const strippedLines = normalized
     .split("\n")
     .map((line) => line.trim())
-    .filter((line) => !looksLikeArtifact(line));
+    .filter((line) => line === "" || !looksLikeArtifact(line));
 
   const withoutRepeatedFurniture = removeRepeatedFurniture(strippedLines);
   const repaired = fixBrokenLines(withoutRepeatedFurniture);
 
-  return normalizeWhitespace(
-    repaired
-      .join("\n")
-      .replace(/\n(?=[a-z(])/g, " ")
-      .replace(/\s+/g, " ")
-      .replace(/\n /g, "\n")
-  );
+  return repaired
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 export function sanitizeInlineStudyText(text: string) {

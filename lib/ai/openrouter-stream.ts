@@ -33,8 +33,10 @@ export type ProviderMessage = {
 
 export type ChatStreamEvent =
   /** Emitted once, before any token, so the UI can label the answer. */
-  | { type: "model"; model: string; tier: string }
+  | { type: "model"; model: string; tier: string; fallbackUsed?: boolean }
   | { type: "delta"; content: string; reasoning: string }
+  /** Real token usage emitted by the provider when stream_options.include_usage is enabled. */
+  | { type: "usage"; inputTokens: number; outputTokens: number; totalTokens: number; measurement: "verified" }
   /** A note the API route may surface. `message` is student-safe. */
   | { type: "error"; message: string; code: string; failure: ProviderFailureClass };
 
@@ -150,6 +152,7 @@ export async function* streamChatCompletion(
           temperature: options.temperature,
           max_tokens: options.maxTokens,
           stream: true,
+          stream_options: { include_usage: true },
           include_reasoning: options.includeReasoning,
           reasoning: { exclude: !options.includeReasoning }
         };
@@ -234,7 +237,7 @@ export async function* streamChatCompletion(
         break;
       }
 
-      yield { type: "model", model, tier: options.tier };
+      yield { type: "model", model, tier: options.tier, fallbackUsed: model !== options.models[0] };
 
       const decoder = new TextDecoder();
       let buffer = "";
@@ -273,6 +276,30 @@ export async function* streamChatCompletion(
                 failureClasses.push(classified.failure);
                 logFailures.push({ model, failure: classified.failure, status: classified.status, detail: classified.detail });
                 continue;
+              }
+
+              const usageObj = (parsed as {
+                usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+              })?.usage;
+              if (
+                usageObj &&
+                (typeof usageObj.prompt_tokens === "number" ||
+                  typeof usageObj.completion_tokens === "number" ||
+                  typeof usageObj.total_tokens === "number")
+              ) {
+                const inputTokens = Math.max(0, Math.round(usageObj.prompt_tokens ?? 0));
+                const outputTokens = Math.max(0, Math.round(usageObj.completion_tokens ?? 0));
+                const totalTokens = Math.max(
+                  inputTokens + outputTokens,
+                  Math.round(usageObj.total_tokens ?? 0)
+                );
+                yield {
+                  type: "usage",
+                  inputTokens,
+                  outputTokens,
+                  totalTokens,
+                  measurement: "verified"
+                };
               }
 
               const delta = readDelta(parsed);

@@ -1,13 +1,5 @@
 /**
- * Regression checks for Gmail plus-alias canonicalisation.
- *
- * Imports the real `lib/auth/email.ts` module — the same code the sign-up,
- * sign-in, recovery and resend forms call — by loading it through Node's
- * built-in TypeScript type stripping (Node 23.6+). If that is unavailable in
- * the current runtime, the module is transpiled with the project's installed
- * `typescript` package and imported from a data URL instead, so the script
- * works on older Node versions too.
- *
+ * Regression checks for Gmail plus-alias canonicalisation and preserve allowlist.
  * Run: npm run verify:email
  */
 
@@ -25,8 +17,8 @@ async function loadEmailModule() {
     const { transform } = await import("typescript");
     const source = await readFile(modulePath, "utf8");
     const { outputText } = transform(source, {
-      module: 99, // ESNext
-      target: 99, // ESNext
+      module: 99,
+      target: 99,
       verbatimModuleSyntax: false
     });
     return import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
@@ -34,7 +26,14 @@ async function loadEmailModule() {
 }
 
 const emailModule = await loadEmailModule();
-const { canonicalizeEmail, normalizeEmail, hasStrippablePlusTag, emailDomainLabel } = emailModule;
+const {
+  canonicalizeEmail,
+  displayAuthEmail,
+  normalizeEmail,
+  hasStrippablePlusTag,
+  isPreservedGmailAlias,
+  emailDomainLabel
+} = emailModule;
 
 let failures = 0;
 
@@ -48,34 +47,65 @@ function check(label, actual, expected) {
 }
 
 console.log("Gmail plus-alias canonicalisation");
-
-check("averasmith+213123@gmail.com", canonicalizeEmail("averasmith+213123@gmail.com"), "averasmith@gmail.com");
-check("alex+123@gmail.com", canonicalizeEmail("alex+123@gmail.com"), "alex@gmail.com");
-check("alex+school@gmail.com", canonicalizeEmail("alex+school@gmail.com"), "alex@gmail.com");
-check("alex+scholar-mind-2026@gmail.com", canonicalizeEmail("alex+scholar-mind-2026@gmail.com"), "alex@gmail.com");
+check("alexsmith+123@gmail.com", canonicalizeEmail("alexsmith+123@gmail.com"), "alexsmith@gmail.com");
+check("alexsmith@gmail.com", canonicalizeEmail("alexsmith@gmail.com"), "alexsmith@gmail.com");
+check("alexsmith+school@gmail.com", canonicalizeEmail("alexsmith+school@gmail.com"), "alexsmith@gmail.com");
+check("alexsmith+revision-2026@gmail.com", canonicalizeEmail("alexsmith+revision-2026@gmail.com"), "alexsmith@gmail.com");
 check("multiple tags", canonicalizeEmail("alex+a+b@gmail.com"), "alex@gmail.com");
-check("test+2026-study@gmail.com", canonicalizeEmail("test+2026-study@gmail.com"), "test@gmail.com");
 check("googlemail", canonicalizeEmail("alex+123@googlemail.com"), "alex@googlemail.com");
 check("uppercase + whitespace", canonicalizeEmail("  Alex+School@GMAIL.com "), "alex@gmail.com");
 
-console.log("Preserved domains and shapes");
+console.log("Personal Gmail plus-address exception");
+check(
+  "shreyanmadi+41231289129@gmail.com preserved",
+  canonicalizeEmail("shreyanmadi+41231289129@gmail.com"),
+  "shreyanmadi+41231289129@gmail.com"
+);
+check(
+  "displayAuthEmail preserves allowlisted alias",
+  displayAuthEmail("  ShreyanMadi+41231289129@GMAIL.com "),
+  "shreyanmadi+41231289129@gmail.com"
+);
+check(
+  "repeated plus signs preserved for allowlisted base",
+  canonicalizeEmail("shreyanmadi+a+b@gmail.com"),
+  "shreyanmadi+a+b@gmail.com"
+);
+check(
+  "custom override allowlist works",
+  canonicalizeEmail("custom+tag@gmail.com", ["custom@gmail.com"]),
+  "custom+tag@gmail.com"
+);
+check(
+  "non-allowlisted stripped under custom override",
+  canonicalizeEmail("other+tag@gmail.com", ["custom@gmail.com"]),
+  "other@gmail.com"
+);
+check(
+  "googlemail variant preserved for allowlisted gmail base",
+  canonicalizeEmail("shreyanmadi+99@googlemail.com"),
+  "shreyanmadi+99@googlemail.com"
+);
+check("hasStrippablePlusTag false for preserved", hasStrippablePlusTag("shreyanmadi+41231289129@gmail.com"), false);
+check("isPreservedGmailAlias true for preserved", isPreservedGmailAlias("shreyanmadi+41231289129@gmail.com"), true);
+check("isPreservedGmailAlias false for regular", isPreservedGmailAlias("alexsmith+123@gmail.com"), false);
 
-check("outlook plus preserved", canonicalizeEmail("student+school@outlook.com"), "student+school@outlook.com");
+console.log("Preserved domains and shapes");
+check("student+revision@outlook.com", canonicalizeEmail("student+revision@outlook.com"), "student+revision@outlook.com");
+check("student+revision@school.example", canonicalizeEmail("student+revision@school.example"), "student+revision@school.example");
 check("icloud plus preserved", canonicalizeEmail("student+notes@icloud.com"), "student+notes@icloud.com");
-check("custom domain preserved", canonicalizeEmail("alex+uni@school.ac.uk"), "alex+uni@school.ac.uk");
 check("gmail dot preserved", canonicalizeEmail("a.lex+tag@gmail.com"), "a.lex@gmail.com");
-check("gmail without tag", canonicalizeEmail("alex@gmail.com"), "alex@gmail.com");
 check("trailing plus not a tag", canonicalizeEmail("alex+@gmail.com"), "alex+@gmail.com");
 check("empty local part", canonicalizeEmail("+tag@gmail.com"), "+tag@gmail.com");
 check("not an email", canonicalizeEmail("  not-an-email "), "not-an-email");
 check("empty string", canonicalizeEmail(""), "");
 check("alias matches", normalizeEmail("alex+school@gmail.com"), canonicalizeEmail("alex+school@gmail.com"));
+check("displayAuthEmail matches canonical for regular gmail", displayAuthEmail("alexsmith+123@gmail.com"), "alexsmith@gmail.com");
 
 console.log("Helpers");
-
 check("has tag true", hasStrippablePlusTag("alex+school@gmail.com"), true);
 check("has tag false (plain)", hasStrippablePlusTag("alex@gmail.com"), false);
-check("has tag false (outlook)", hasStrippablePlusTag("alex+school@outlook.com"), false);
+check("has tag false (outlook)", hasStrippablePlusTag("student+revision@outlook.com"), false);
 check("domain label", emailDomainLabel("alex+school@Gmail.com"), "gmail.com");
 
 if (failures > 0) {

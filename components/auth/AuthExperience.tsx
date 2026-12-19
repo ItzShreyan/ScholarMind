@@ -36,7 +36,7 @@ type Props = {
   initialView: AuthView;
   nextPath?: string;
   /** Present only when a real, verified session was confirmed server-side. */
-  sessionUser?: { firstName: string | null } | null;
+  sessionUser?: { firstName: string | null; needsOnboarding?: boolean } | null;
   /** A real callback failure message, already translated for a student. */
   initialError?: string | null;
   /** An address carried through a flow, when the server knows it. */
@@ -78,9 +78,9 @@ export function AuthExperience({
   const copy = useMemo(() => {
     if (view === "verification-pending" && sessionUser) {
       return {
-        eyebrow: "Signed in",
-        headline: sessionUser.firstName ? `Welcome, ${sessionUser.firstName}.` : "You're in.",
-        support: "Your email is confirmed. Your learning world is open."
+        eyebrow: "Email verified",
+        headline: "Email verified.",
+        support: "Your email is confirmed. Your learning world is ready."
       };
     }
     return PANEL_COPY[view];
@@ -165,7 +165,14 @@ export function AuthExperience({
 
       case "verification-pending":
         if (sessionUser) {
-          return <VerificationSuccess destination={nextPath} />;
+          return (
+            <VerificationSuccess
+              destination={nextPath}
+              firstName={sessionUser.firstName}
+              needsOnboarding={sessionUser.needsOnboarding}
+              allowMotion={visual.allowMotion}
+            />
+          );
         }
         if (!pendingEmail) {
           return (

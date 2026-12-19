@@ -1,5 +1,13 @@
 import { getFileExtension, isImageDocument, isPdfDocument } from "@/lib/documents/formats";
 import { cleanStudySourceText } from "@/lib/documents/clean";
+import { assertSafeUrl } from "@/lib/security/ssrf-guard";
+import {
+  ADULT_BLOCK_MESSAGE,
+  isAdultHtmlContent,
+  isAdultQuery,
+  isAdultResult,
+  isAdultUrl
+} from "@/lib/sources/adult-filter";
 import { pageTextCache, searchResultCache } from "@/lib/sources/fetch-cache";
 
 export type SourceSearchEngine = "scholar" | "google" | "duckduckgo";
@@ -209,8 +217,9 @@ function unwrapDuckDuckGoRedirect(href: string): string {
 }
 
 async function fetchDuckDuckGoResults(query: string): Promise<WebSourceResult[]> {
+  // kp=1 enables DuckDuckGo strict SafeSearch.
   const response = await fetchWithTimeout(
-    `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
+    `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&kp=1`,
     {
       headers: {
         "User-Agent": "ScholarMind/1.0 (+https://scholarmind.app)"
@@ -226,31 +235,58 @@ async function fetchDuckDuckGoResults(query: string): Promise<WebSourceResult[]>
 
   const html = await response.text();
 
-  // Parse HTML result rows from DuckDuckGo's static HTML endpoint.
-  // Each result is wrapped in a <div class="result">...</div> with:
-  //   - <a class="result__a" href="...">title</a>
-  //   - <a class="result__snippet">snippet text</a>
+  // Resilient splitter: split around each result container so markup changes in
+  // nested closing </div> tags never silently drop all results.
   const results: WebSourceResult[] = [];
-  const resultBlocks = html.match(/<div[^>]*class="[^"]*\bresult\b[^"]*"[^>]*>[\s\S]*?<\/div>\s*<\/div>\s*<\/div>/gi) ?? [];
+  const chunks = html.split(/<div[^>]*class="[^"]*\bresult__body\b[^"]*"[^>]*>/i).slice(1);
+  const blocks =
+    chunks.length > 0
+      ? chunks
+      : html.split(/<div[^>]*class="[^"]*\bresults_links\b[^"]*"[^>]*>/i).slice(1);
 
-  for (const block of resultBlocks) {
+  for (const block of blocks) {
     const linkMatch = block.match(/<a[^>]+class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
-    const snippetMatch = block.match(/<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/i);
+    const snippetMatch =
+      block.match(/<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/i) ??
+      block.match(/<div[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
 
     const url = unwrapDuckDuckGoRedirect(linkMatch?.[1] || "");
     const rawTitle = linkMatch?.[2] || "";
     const rawSnippet = snippetMatch?.[1] || "";
 
-    if (!url) continue;
+    if (!url || !/^https?:\/\//i.test(url)) continue;
 
-    results.push({
+    const candidate: WebSourceResult = {
       id: makeId(url),
       title: clipText(normalizeWhitespace(stripHtml(rawTitle)), 120),
       url,
       snippet: clipText(normalizeWhitespace(stripHtml(rawSnippet)), 280),
       source: hostnameFrom(url),
       trustLabel: trustLabelFor(url)
-    });
+    };
+
+    if (!isAdultResult(candidate)) {
+      results.push(candidate);
+    }
+  }
+
+  // Final anchor-level fallback in case DuckDuckGo changes container classes.
+  if (!results.length) {
+    const linkRegex = /<a[^>]+class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = linkRegex.exec(html)) !== null && results.length < 16) {
+      const url = unwrapDuckDuckGoRedirect(match[1] || "");
+      if (!url || !/^https?:\/\//i.test(url)) continue;
+      const candidate: WebSourceResult = {
+        id: makeId(url),
+        title: clipText(normalizeWhitespace(stripHtml(match[2] || "")), 120),
+        url,
+        snippet: `Web result from ${hostnameFrom(url)}.`,
+        source: hostnameFrom(url),
+        trustLabel: trustLabelFor(url)
+      };
+      if (!isAdultResult(candidate)) results.push(candidate);
+    }
   }
 
   return results.slice(0, 16);
@@ -501,7 +537,8 @@ async function fetchArxivResults(query: string): Promise<WebSourceResult[]> {
 }
 
 async function fetchBingRssResults(query: string): Promise<WebSourceResult[]> {
-  const response = await fetch(`https://www.bing.com/search?format=rss&q=${encodeURIComponent(query)}`, {
+  // adlt=strict enforces Bing SafeSearch.
+  const response = await fetch(`https://www.bing.com/search?format=rss&adlt=strict&q=${encodeURIComponent(query)}`, {
     headers: { Accept: "application/rss+xml" },
     next: { revalidate: 60 * 30 }
   });
@@ -540,8 +577,9 @@ async function fetchGoogleResults(query: string): Promise<{ results: WebSourceRe
   const cx = process.env.GOOGLE_SEARCH_CX;
 
   if (apiKey && cx) {
+    // safe=active enforces Google Custom Search SafeSearch.
     const response = await fetch(
-      `https://www.googleapis.com/customsearch/v1?key=${encodeURIComponent(apiKey)}&cx=${encodeURIComponent(cx)}&q=${encodeURIComponent(query)}&num=10`,
+      `https://www.googleapis.com/customsearch/v1?key=${encodeURIComponent(apiKey)}&cx=${encodeURIComponent(cx)}&safe=active&q=${encodeURIComponent(query)}&num=10`,
       {
         headers: { Accept: "application/json" },
         next: { revalidate: 60 * 30 }
@@ -689,6 +727,7 @@ async function rerankWithPreview(results: WebSourceResult[], query: string, limi
 async function searchScholarSources(query: string): Promise<WebSourceResult[]> {
   const settled = await Promise.allSettled([
     fetchTrustedLearningResults(query),
+    fetchDuckDuckGoResults(query),
     fetchSemanticScholarResults(query),
     fetchOpenAlexResults(query),
     fetchCrossrefResults(query),
@@ -698,6 +737,7 @@ async function searchScholarSources(query: string): Promise<WebSourceResult[]> {
 
   const [
     trustedLearningResults,
+    duckDuckGoResults,
     semanticScholarResults,
     openAlexResults,
     crossrefResults,
@@ -705,17 +745,17 @@ async function searchScholarSources(query: string): Promise<WebSourceResult[]> {
     wikipediaResults
   ] = settled.map((result) => (result.status === "fulfilled" ? result.value : []));
 
-  return rerankWithPreview(
-    [
-      ...trustedLearningResults,
-      ...semanticScholarResults,
-      ...openAlexResults,
-      ...crossrefResults,
-      ...arxivResults,
-      ...wikipediaResults
-    ],
-    query
-  );
+  const combined = [
+    ...trustedLearningResults,
+    ...semanticScholarResults,
+    ...openAlexResults,
+    ...crossrefResults,
+    ...arxivResults,
+    ...wikipediaResults,
+    ...duckDuckGoResults
+  ].filter((result) => !isAdultResult(result));
+
+  return rerankWithPreview(combined, query);
 }
 
 export async function searchWebSources(
@@ -731,21 +771,30 @@ export async function searchWebSources(
     };
   }
 
+  if (isAdultQuery(normalizedQuery)) {
+    return {
+      results: [],
+      warning: ADULT_BLOCK_MESSAGE
+    };
+  }
+
   // The same question is asked repeatedly in a session (a retry, a follow-up
   // in the same thread, the student pressing search again). A five-minute
   // cache turns each of those from a 4–9s fan-out into a local hit.
-  const cacheKey = `search:${engine}:${normalizedQuery.toLowerCase()}`;
+  const cacheKey = `search:safe:${engine}:${normalizedQuery.toLowerCase()}`;
   const cached = searchResultCache.get(cacheKey) as SearchWebSourcesResult | undefined;
   if (cached) return cached;
 
+  const filterSafe = (items: WebSourceResult[]) => items.filter((item) => !isAdultResult(item));
+
   try {
     if (engine === "scholar") {
-      const results = await searchScholarSources(normalizedQuery);
+      const results = filterSafe(await searchScholarSources(normalizedQuery));
       if (results.length) {
         const value: SearchWebSourcesResult = {
           results,
           warning:
-            "Scholar mode prioritizes academic papers, trusted learning sites, and open references first, but always double-check a source before relying on it."
+            "Scholar mode combines academic papers, trusted learning sites, and SafeSearch-filtered web results. Always double-check a source before relying on it."
         };
         searchResultCache.set(cacheKey, value);
         return value;
@@ -754,7 +803,7 @@ export async function searchWebSources(
 
     if (engine === "google") {
       const googleResults = await fetchGoogleResults(normalizedQuery);
-      const reranked = await rerankWithPreview(googleResults.results, normalizedQuery);
+      const reranked = filterSafe(await rerankWithPreview(googleResults.results, normalizedQuery));
       if (reranked.length) {
         const value: SearchWebSourcesResult = {
           results: reranked,
@@ -770,12 +819,14 @@ export async function searchWebSources(
       fetchWikipediaResults(normalizedQuery)
     ]);
 
-    const fallbackResults = await rerankWithPreview([...duckResults, ...wikipediaResults], normalizedQuery);
+    const fallbackResults = filterSafe(
+      await rerankWithPreview([...duckResults, ...wikipediaResults], normalizedQuery)
+    );
     const value: SearchWebSourcesResult = {
       results: fallbackResults,
       warning:
         engine === "duckduckgo"
-          ? "DuckDuckGo web results are helpful for quick context, but not every page is verified."
+          ? "DuckDuckGo web results are SafeSearch-filtered and helpful for quick context, but not every page is verified."
           : "The preferred search source came back thin, so ScholarMind widened the search. Double-check open-web results before relying on them."
     };
     if (fallbackResults.length) searchResultCache.set(cacheKey, value);
@@ -789,24 +840,60 @@ export async function searchWebSources(
     const safeWiki = wikipediaResults.status === "fulfilled" ? wikipediaResults.value : [];
 
     return {
-      results: await rerankWithPreview([...safeDuck, ...safeWiki], normalizedQuery),
+      results: filterSafe(await rerankWithPreview([...safeDuck, ...safeWiki], normalizedQuery)),
       warning:
-        "Some source providers failed during the search, so ScholarMind fell back to a broader web search. Double-check the imported source before revising from it."
+        "Some source providers failed during the search, so ScholarMind fell back to a broader SafeSearch-filtered web search. Double-check the imported source before revising from it."
     };
   }
 }
 
+const MAX_SOURCE_REDIRECTS = 5;
+
+async function fetchSafeFollowingRedirects(
+  initialUrl: string,
+  headers: Record<string, string>,
+  timeoutMs = 15000
+): Promise<{ response: Response; finalUrl: string }> {
+  let current = initialUrl;
+
+  for (let hop = 0; hop <= MAX_SOURCE_REDIRECTS; hop += 1) {
+    if (isAdultUrl(current)) {
+      throw new Error(ADULT_BLOCK_MESSAGE);
+    }
+    await assertSafeUrl(current);
+
+    const response = await fetchWithTimeout(
+      current,
+      {
+        headers,
+        redirect: "manual"
+      },
+      timeoutMs
+    );
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      if (!location) {
+        throw new Error(`Unable to follow redirect from ${hostnameFrom(current)}.`);
+      }
+      current = new URL(location, current).toString();
+      continue;
+    }
+
+    return { response, finalUrl: current };
+  }
+
+  throw new Error(`Too many redirects while opening ${hostnameFrom(initialUrl)}.`);
+}
+
 async function fetchRemoteBinary(url: string) {
-  const response = await fetchWithTimeout(url, {
-    headers: {
-      Accept: "application/pdf,image/*,application/octet-stream;q=0.9,*/*;q=0.8",
-      "User-Agent": "ScholarMind/1.0 (+https://scholarmind.app)"
-    },
-    redirect: "manual"
+  const { response, finalUrl } = await fetchSafeFollowingRedirects(url, {
+    Accept: "application/pdf,image/*,application/octet-stream;q=0.9,*/*;q=0.8",
+    "User-Agent": "ScholarMind/1.0 (+https://scholarmind.app)"
   });
 
   if (!response.ok) {
-    throw new Error(`Unable to open ${hostnameFrom(url)} right now.`);
+    throw new Error(`Unable to open ${hostnameFrom(finalUrl)} right now.`);
   }
 
   return {
@@ -816,16 +903,13 @@ async function fetchRemoteBinary(url: string) {
 }
 
 async function extractReadableArticleText(url: string) {
-  const response = await fetchWithTimeout(url, {
-    headers: {
-      Accept: "text/html,application/json,text/plain;q=0.9,*/*;q=0.8",
-      "User-Agent": "ScholarMind/1.0 (+https://scholarmind.app)"
-    },
-    redirect: "manual"
+  const { response, finalUrl } = await fetchSafeFollowingRedirects(url, {
+    Accept: "text/html,application/json,text/plain;q=0.9,*/*;q=0.8",
+    "User-Agent": "ScholarMind/1.0 (+https://scholarmind.app)"
   });
 
   if (!response.ok) {
-    throw new Error(`Unable to open ${hostnameFrom(url)} right now.`);
+    throw new Error(`Unable to open ${hostnameFrom(finalUrl)} right now.`);
   }
 
   const contentType = response.headers.get("content-type") || "";
@@ -839,8 +923,11 @@ async function extractReadableArticleText(url: string) {
   }
 
   const html = await response.text();
+  if (isAdultHtmlContent(html)) {
+    throw new Error(ADULT_BLOCK_MESSAGE);
+  }
   const { Readability, JSDOM } = await getReadabilityTools();
-  const dom = new JSDOM(html, { url });
+  const dom = new JSDOM(html, { url: finalUrl });
   const article = new Readability(dom.window.document).parse();
   const readable = cleanReadableText(article?.textContent || "");
   const fallback = cleanReadableText(stripHtml(html));

@@ -10,9 +10,20 @@ export type AIProviderName =
   | "together"
   | "local";
 
+export type AIUsageMeta = {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  measurement: "verified" | "estimated";
+};
+
 export type AIResult = {
   provider: AIProviderName;
   text: string;
+  model?: string;
+  usage?: AIUsageMeta;
+  latencyMs?: number;
+  fallbackUsed?: boolean;
 };
 
 export interface AIProvider {

@@ -1,7 +1,7 @@
 "use client";
 
-import { memo, useState } from "react";
-import { Check, Lightbulb, Send } from "lucide-react";
+import { memo, useId, useState } from "react";
+import { ArrowRight, Check, Lightbulb, Send } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { useBlockAction } from "@/components/dashboard/chat-blocks/BlockActionContext";
 import { InlineMarkdown } from "@/components/dashboard/chat-blocks/InlineMarkdown";
@@ -20,6 +20,7 @@ import type { PracticeData } from "@/components/dashboard/chat-blocks/parse";
  */
 export const PracticeBlock = memo(function PracticeBlock({ data }: { data: PracticeData }) {
   const onAction = useBlockAction();
+  const inputId = useId();
   const [value, setValue] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [hintOpen, setHintOpen] = useState(false);
@@ -33,6 +34,11 @@ export const PracticeBlock = memo(function PracticeBlock({ data }: { data: Pract
       `My answer to: ${data.question} is: ${value.trim()}. Mark it and explain.`
     );
     setSubmitted(true);
+  };
+
+  const askNext = () => {
+    if (!onAction) return;
+    onAction("Give me one similar practice question without revealing the answer yet.");
   };
 
   return (
@@ -64,13 +70,13 @@ export const PracticeBlock = memo(function PracticeBlock({ data }: { data: Pract
           >
             <label
               className="block text-xs font-semibold uppercase tracking-[0.14em] text-[color:var(--text-3)]"
-              htmlFor="chat-practice-answer"
+              htmlFor={inputId}
             >
               Your answer
             </label>
 
             <input
-              id="chat-practice-answer"
+              id={inputId}
               className="block-input"
               value={value}
               onChange={(event) => setValue(event.target.value)}
@@ -84,7 +90,7 @@ export const PracticeBlock = memo(function PracticeBlock({ data }: { data: Pract
                 {submitted ? (
                   <>
                     <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                    Sent
+                    Sent for marking
                   </>
                 ) : (
                   <>
@@ -93,6 +99,13 @@ export const PracticeBlock = memo(function PracticeBlock({ data }: { data: Pract
                   </>
                 )}
               </Button>
+
+              {submitted ? (
+                <Button type="button" size="sm" variant="secondary" onClick={askNext}>
+                  Next question
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              ) : null}
 
               {data.hint ? (
                 <Button

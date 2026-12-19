@@ -221,13 +221,42 @@ export const openrouterProviderV2: AIProvider = {
             break;
           }
 
+          const callStartedAt = Date.now();
           const data = (await res.json()) as {
+            model?: string;
             choices?: Array<{ message?: { content?: string } }>;
+            usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
           };
           const rawText = normalizeAIText(data?.choices?.[0]?.message?.content);
           if (rawText) {
             recordProviderSuccess("openrouter", model);
-            return { provider: "openrouter_v2" as const, text: rawText };
+            const usageObj = data?.usage;
+            const hasUsage =
+              usageObj &&
+              (typeof usageObj.prompt_tokens === "number" ||
+                typeof usageObj.completion_tokens === "number" ||
+                typeof usageObj.total_tokens === "number");
+            const inputTokens = Math.max(0, Math.round(usageObj?.prompt_tokens ?? 0));
+            const outputTokens = Math.max(0, Math.round(usageObj?.completion_tokens ?? 0));
+            const totalTokens = Math.max(
+              inputTokens + outputTokens,
+              Math.round(usageObj?.total_tokens ?? 0)
+            );
+            return {
+              provider: "openrouter_v2" as const,
+              text: rawText,
+              model: data?.model || model,
+              fallbackUsed: model !== candidateModels[0],
+              latencyMs: Date.now() - callStartedAt,
+              usage: hasUsage
+                ? {
+                  inputTokens,
+                  outputTokens,
+                  totalTokens,
+                  measurement: "verified" as const
+                }
+                : undefined
+            };
           }
           failures.push(`${model}: empty content received`);
           modelFailed = true;
