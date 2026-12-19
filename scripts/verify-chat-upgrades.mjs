@@ -113,9 +113,68 @@ check("source line format", composer.describeContextSource(ctx), "Biology Notes.
 check("clamp trims long text", composer.clampSelectedText("x".repeat(6000)).length <= 4001, true);
 check("empty description when no source", composer.describeContextSource({}), "");
 
+console.log("Structured AssistantResponseBlock validation");
+const responseBlocks = await loadTs("lib/ai/response-blocks.ts");
+const validChart = responseBlocks.parseValidatedJsonBlock(
+  JSON.stringify({ title: "Scores", data: [{ label: "A", value: 10 }, { label: "B", value: 20 }] }),
+  responseBlocks.chartBlockSchema
+);
+check("valid chart defaults kind to bar", validChart?.kind, "bar");
+check("invalid chart rejected safely", responseBlocks.parseValidatedJsonBlock('{"data":[]}', responseBlocks.chartBlockSchema), null);
+check("malformed JSON returns null", responseBlocks.parseValidatedJsonBlock("{bad json", responseBlocks.dataAnalysisBlockSchema), null);
+const validData = responseBlocks.parseValidatedJsonBlock(
+  JSON.stringify({
+    summary: "Compare velocities",
+    columns: ["Trial", "Speed"],
+    rows: [["T1", 12], ["T2", 18]]
+  }),
+  responseBlocks.dataAnalysisBlockSchema
+);
+check("valid data analysis parses", validData?.columns.length, 2);
+const validFile = responseBlocks.parseValidatedJsonBlock(
+  JSON.stringify({ fileName: "notes.pdf", facts: ["Defines mitosis"] }),
+  responseBlocks.fileAnalysisBlockSchema
+);
+check("valid file analysis defaults status ready", validFile?.status, "ready");
+const validTool = responseBlocks.parseValidatedJsonBlock(
+  JSON.stringify({ action: "flashcards", title: "Biology Cards" }),
+  responseBlocks.toolResultBlockSchema
+);
+check("valid tool result defaults status completed", validTool?.status, "completed");
+check("unknown block type rejected", responseBlocks.validateAssistantBlock({ type: "script", code: "alert(1)" }), null);
+
+console.log("AI Chat response style preferences");
+const chatSystem = await loadTs("lib/ai/prompts/chat-system.ts");
+const learningModes = await loadTs("lib/ai/learning-modes.ts");
+check("step_by_step normalizes to steps", learningModes.normalizeLearningMode("step_by_step"), "steps");
+check("unknown learning mode falls back to explain", learningModes.normalizeLearningMode("nonsense"), "explain");
+const sysPrompt = chatSystem.buildChatSystemPrompt("Sample source context", "", "", "", "");
+check("system prompt teaches chart block", sysPrompt.includes("```chart"), true);
+check("system prompt teaches data_analysis block", sysPrompt.includes("```data_analysis"), true);
+check("system prompt teaches file_analysis block", sysPrompt.includes("```file_analysis"), true);
+
+console.log("Follow-up chip prompts resolve to real tools");
+check("Create flashcards chip → flashcards", intent.detectChatToolRequest("Create flashcards from my studio sources on this topic."), "flashcards");
+check("Make a quiz chip → quiz", intent.detectChatToolRequest("Make a short quiz from these notes."), "quiz");
+check("Save as notes chip → notes", intent.detectChatToolRequest("Turn this into structured revision notes."), "notes");
+check("Summarise section chip → summary", intent.detectChatToolRequest("Summarise this topic into key points."), "summary");
+
+if (typeof chatSystem.buildResponseStyleInstruction === "function") {
+  const instr = chatSystem.buildResponseStyleInstruction({
+    responseStyle: "concise",
+    examplesLevel: "high",
+    stepByStep: true,
+    formatting: "structured"
+  });
+  check("style instruction reflects concise", /concise|brief|direct/i.test(instr), true);
+  check("style instruction reflects examples", /example/i.test(instr), true);
+  check("style instruction reflects step-by-step", /step/i.test(instr), true);
+}
+
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed.`);
   process.exit(1);
 }
+console.log("\nAll chat upgrade checks passed.");
 
 console.log("\nAll chat upgrade checks passed.");

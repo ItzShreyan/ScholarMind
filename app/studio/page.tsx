@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { getSessionFiles, getUserSessions } from "@/lib/db/queries";
+import { getSessionFiles, getUserPreferences, getUserSessions } from "@/lib/db/queries";
 import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import { StudyWorkspace } from "@/components/dashboard/StudyWorkspace";
 import { getSiteSettings } from "@/lib/site-settings";
@@ -25,10 +25,11 @@ export default async function StudioPage() {
   }
 
   const activeSessionId = sessions[0]?.id || null;
-  const [files, siteSettings, onboarding] = await Promise.all([
+  const [files, siteSettings, onboarding, userPreferences] = await Promise.all([
     activeSessionId ? getSessionFiles(activeSessionId, user.id, supabase) : Promise.resolve([]),
     getSiteSettings(supabase),
-    getOnboardingForUser(user.id, supabase)
+    getOnboardingForUser(user.id, supabase),
+    getUserPreferences(user.id, supabase)
   ]);
 
   return (
@@ -42,13 +43,16 @@ export default async function StudioPage() {
         initialSessionId={activeSessionId}
         siteSettings={siteSettings}
         onboarding={onboarding}
+        userPreferences={userPreferences}
         initialFiles={files.map((f) => ({
           id: f.id,
           file_name: f.file_name,
           extracted_text: f.extracted_text,
           file_type: f.file_type,
           storage_path: f.storage_path,
-          source_enabled: f.source_enabled
+          source_enabled: f.source_enabled,
+          extraction_status: (f as { extraction_status?: "pending" | "processing" | "ready" | "partial" | "failed" }).extraction_status,
+          extraction_error: (f as { extraction_error?: string | null }).extraction_error ?? undefined
         }))}
       />
     </>

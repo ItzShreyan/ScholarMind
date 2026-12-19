@@ -1,17 +1,12 @@
 "use client";
 
 import { m } from "framer-motion";
-import { Check } from "lucide-react";
 import { AUTH_MOTION } from "./lib/auth-motion";
 import { evaluatePassword } from "./lib/auth-password";
 
 /**
- * Password strength, drawn as four connected sections that fill and change
- * colour as the password improves.
- *
- * The score comes from `evaluatePassword`, which weighs length, variety and
- * obvious patterns — meeting the four requirements is the floor, not proof of
- * strength. Only shown while the student is choosing a password.
+ * Password strength meter with four connected segments and precisely centred
+ * circular requirement checkmarks.
  */
 
 type Props = {
@@ -24,16 +19,16 @@ type Props = {
 const SEGMENT_COUNT = 4;
 
 const SCORE_COLOURS = {
-  1: "#a83f33",
-  2: "#96631c",
-  3: "#2f6f8f",
-  4: "#2f6b52"
+  1: "#c45143",
+  2: "#b57c29",
+  3: "#3e8cb0",
+  4: "#3c8a69"
 } as const;
 
 export function PasswordMeter({ password, allowMotion, id }: Props) {
   const strength = evaluatePassword(password);
   const tone =
-    strength.score > 0 ? SCORE_COLOURS[strength.score as 1 | 2 | 3 | 4] : "#77818a";
+    strength.score > 0 ? SCORE_COLOURS[strength.score as 1 | 2 | 3 | 4] : "var(--paper-muted)";
   const filled = strength.score;
 
   return (
@@ -58,16 +53,36 @@ export function PasswordMeter({ password, allowMotion, id }: Props) {
         <span className="pw__label" data-score={strength.score} aria-live="polite">
           {password ? strength.label : "Password strength"}
         </span>
-        <span>{strength.requirementsMet}/4 requirements</span>
+        <span className="pw__count">{strength.requirementsMet}/4 requirements</span>
       </div>
 
       <ul className="pw__reqs">
         {strength.requirements.map((requirement) => (
           <li key={requirement.id} className="pw__req" data-met={requirement.met}>
             <span className="pw__req-mark" aria-hidden="true">
-              {requirement.met ? <Check size={8} strokeWidth={3.5} /> : null}
+              <m.svg
+                viewBox="0 0 12 12"
+                width="10"
+                height="10"
+                fill="none"
+                className="pw__req-check"
+                initial={false}
+                animate={{
+                  opacity: requirement.met ? 1 : 0,
+                  scale: requirement.met ? 1 : 0.5
+                }}
+                transition={allowMotion ? AUTH_MOTION.snap : { duration: 0 }}
+              >
+                <path
+                  d="M2.5 6.2L4.9 8.6L9.5 3.6"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </m.svg>
             </span>
-            {requirement.label}
+            <span>{requirement.label}</span>
           </li>
         ))}
       </ul>

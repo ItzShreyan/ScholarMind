@@ -13,6 +13,7 @@ export type ChatSourceCitation = {
   title: string;
   url: string;
   source: string;
+  excerpt?: string;
 };
 
 export type ChatMessageMetaView = {
@@ -36,6 +37,7 @@ export type ChatResearchReport = {
   domains: string[];
   degraded?: string;
   conflicts: number;
+  tensions?: Array<{ topic?: string; a?: string; b?: string; sourceA?: string; sourceB?: string }>;
 };
 
 /**
@@ -149,6 +151,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
         <>
           <RichStudyText
             content={content}
+            isStreaming={!completedAt}
             onAction={onAskFollowUp ? (text) => onAskFollowUp(text) : undefined}
           />
 
@@ -164,11 +167,9 @@ export const ChatMessageItem = memo(function ChatMessageItem({
               </h3>
               <p className="mt-1.5 text-[11px] leading-5 text-[color:var(--text-3)]">
                 {research.depth === "deep"
-                  ? `Ran ${research.queries.length} ${
-                      research.queries.length === 1 ? "search" : "searches"
-                    } across ${research.domains.length} ${
-                      research.domains.length === 1 ? "domain" : "domains"
-                    }${research.conflicts > 0 ? `, with ${research.conflicts} possible disagreement${research.conflicts === 1 ? "" : "s"} between sources` : ", with no disagreements between sources"}.`
+                  ? `Ran ${research.queries.length} ${research.queries.length === 1 ? "search" : "searches"
+                  } across ${research.domains.length} ${research.domains.length === 1 ? "domain" : "domains"
+                  }${research.conflicts > 0 ? `, with ${research.conflicts} possible disagreement${research.conflicts === 1 ? "" : "s"} between sources` : ", with no disagreements between sources"}.`
                   : "One search was used for this answer."}
               </p>
 
@@ -197,6 +198,23 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                   Every source came from the same domain, so nothing here is independently corroborated.
                 </p>
               ) : null}
+
+              {research.tensions?.length ? (
+                <details className="mt-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                  <summary className="cursor-pointer font-semibold">
+                    Possible disagreements across sources ({research.tensions.length})
+                  </summary>
+                  <ul className="mt-1.5 space-y-1.5 text-[color:var(--text-2)]">
+                    {research.tensions.map((t, idx) => (
+                      <li key={idx} className="leading-4">
+                        {t.topic ? <strong className="text-[color:var(--text-1)]">{t.topic}: </strong> : null}
+                        {t.a ? <span>&ldquo;{t.a}&rdquo;{t.sourceA ? ` (${t.sourceA})` : ""}</span> : null}
+                        {t.b ? <span> vs &ldquo;{t.b}&rdquo;{t.sourceB ? ` (${t.sourceB})` : ""}</span> : null}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
             </section>
           ) : null}
 
@@ -206,7 +224,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                 <Globe2 className="h-3 w-3" aria-hidden="true" />
                 Sources used for this answer
               </h3>
-              <ol className="mt-1.5 space-y-1">
+              <ol className="mt-1.5 space-y-1.5">
                 {sources.map((source, index) => (
                   <li
                     key={`${source.url}-${index}`}
@@ -215,27 +233,68 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                     <span className="mt-px shrink-0 font-mono text-[color:var(--accent-sky)]">
                       [{index + 1}]
                     </span>
-                    {isSafeHref(source.url) ? (
-                      <a
-                        href={source.url}
-                        target="_blank"
-                        rel="noreferrer noopener"
-                        className="min-w-0 flex-1 break-words text-[color:var(--text-2)] underline decoration-dotted underline-offset-2 hover:text-[color:var(--text-1)]"
-                      >
-                        {source.title || source.url}
-                        <span className="ml-1 whitespace-nowrap text-[color:var(--text-3)]">
-                          · {source.source}
+                    <div className="min-w-0 flex-1">
+                      {isSafeHref(source.url) ? (
+                        <a
+                          href={source.url}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          className="break-words text-[color:var(--text-2)] underline decoration-dotted underline-offset-2 hover:text-[color:var(--text-1)]"
+                        >
+                          {source.title || source.url}
+                          <span className="ml-1 whitespace-nowrap text-[color:var(--text-3)]">
+                            · {source.source}
+                          </span>
+                        </a>
+                      ) : (
+                        <span className="break-words text-[color:var(--text-3)]">
+                          {source.title}
                         </span>
-                      </a>
-                    ) : (
-                      <span className="min-w-0 flex-1 break-words text-[color:var(--text-3)]">
-                        {source.title}
-                      </span>
-                    )}
+                      )}
+                      {source.excerpt ? (
+                        <p className="mt-0.5 line-clamp-2 text-[10.5px] leading-4 text-[color:var(--text-3)]">
+                          {source.excerpt}
+                        </p>
+                      ) : null}
+                    </div>
                   </li>
                 ))}
               </ol>
             </section>
+          ) : null}
+
+          {onAskFollowUp && completedAt && content.length > 80 && !content.includes("```tool_result") ? (
+            <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Suggested follow-up actions">
+              {(() => {
+                const hasMathOrSteps =
+                  /\$\$|\$|\\frac|\\sqrt|```steps|=/.test(content);
+                const isLong = content.length > 900;
+                const actions: Array<{ label: string; prompt: string }> = [
+                  { label: "Create flashcards", prompt: "Create flashcards from my studio sources on this topic." },
+                  { label: "Make a quiz", prompt: "Make a short quiz from these notes." },
+                  { label: "Save as notes", prompt: "Turn this into structured revision notes." }
+                ];
+                if (hasMathOrSteps) {
+                  actions.push({ label: "Show working", prompt: "Show the step-by-step working for that in more detail." });
+                  actions.push({ label: "Practice question", prompt: "Give me one practice question on this without revealing the answer." });
+                } else {
+                  actions.push({ label: "Explain simpler", prompt: "Explain that more simply using plain language." });
+                }
+                if (isLong) {
+                  actions.push({ label: "Summarise section", prompt: "Summarise this topic into key points." });
+                }
+                return actions.slice(0, 6);
+              })().map((action) => (
+                <button
+                  key={action.label}
+                  type="button"
+                  onClick={() => onAskFollowUp(action.prompt)}
+                  className="rounded-full border border-[color:var(--surface-border)] bg-[color:var(--surface-1)] px-2.5 py-1 text-[10.5px] font-medium text-[color:var(--text-2)] transition hover:border-[color:var(--accent-sky)]/50 hover:text-[color:var(--text-1)]"
+                >
+                  {action.label}
+                </button>
+              ))}
+            </div>
           ) : null}
 
           <footer className="mt-2.5 flex flex-wrap items-center gap-1">

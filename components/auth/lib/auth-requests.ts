@@ -47,9 +47,16 @@ export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * sign-in, recovery and resend forms all apply exactly the same rule:
  * trim, lowercase, and for Gmail/Googlemail only, drop a non-empty plus-tag.
  */
-import { normalizeEmail } from "@/lib/auth/email";
+import { displayAuthEmail, normalizeEmail } from "@/lib/auth/email";
 
-export { canonicalizeEmail, normalizeEmail, hasStrippablePlusTag, emailDomainLabel } from "@/lib/auth/email";
+export {
+  canonicalizeEmail,
+  displayAuthEmail,
+  normalizeEmail,
+  hasStrippablePlusTag,
+  isPreservedGmailAlias,
+  emailDomainLabel
+} from "@/lib/auth/email";
 
 /** True when the address is worth sending to Supabase at all. */
 export function isPlausibleEmail(email: string): boolean {
@@ -58,11 +65,9 @@ export function isPlausibleEmail(email: string): boolean {
 
 /**
  * The address shown on confirmation screens.
- *
- * Shows the canonical form the email is actually sent to, because that is the
- * mailbox the student has to open. Deliberately not masked: nothing is revealed
- * that the student did not just type.
+ * Matches the exact mailbox targeted by Supabase (preserving allowlisted Gmail
+ * plus-tags and non-Gmail plus-tags).
  */
 export function displayEmail(email: string): string {
-  return normalizeEmail(email);
+  return displayAuthEmail(email);
 }

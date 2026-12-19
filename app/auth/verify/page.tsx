@@ -3,17 +3,14 @@ import { AuthExperience } from "@/components/auth/AuthExperience";
 import { readNextPath } from "@/components/auth/lib/auth-view-routes";
 import type { AuthView } from "@/components/auth/lib/auth-types";
 import { createClient } from "@/lib/supabase/server";
+import { hasCompletedOnboarding } from "@/lib/onboarding";
 
 /**
- * The confirmation landing screen.
+ * Confirmation landing screen.
  *
- * This page is where the vault is allowed to open, and it is the only place
- * that decides so. The decision is made on the server with Supabase: a session
- * that the provider actually issued means the emailed link was consumed and the
- * address is confirmed. Nothing on the client can produce that state.
- *
- * Without a session, the page shows the recoverable failure screen rather than
- * a fake success — Supabase will not hand out a session to an unverified user.
+ * The decision to unlock the gate is made purely on the server by confirming
+ * both an authenticated Supabase user AND a real `email_confirmed_at`
+ * timestamp. Query parameters can never trigger the success sequence.
  */
 
 export const metadata: Metadata = {
@@ -40,30 +37,43 @@ function readFirstName(metadata: unknown): string | null {
 export default async function VerifyPage({ searchParams }: { searchParams: SearchParams }) {
   const params = await searchParams;
   const status = readParam(params, "status");
-  const nextPath = readNextPath(readParam(params, "next"));
+  const requestedNext = readNextPath(readParam(params, "next"));
 
   const supabase = await createClient();
   const {
     data: { user }
   } = await supabase.auth.getUser();
 
+  const isConfirmed = Boolean(user && user.email_confirmed_at);
+
   let initialView: AuthView;
-  if (user) {
+  let resolvedDestination = requestedNext;
+  let needsOnboarding = false;
+
+  if (isConfirmed && user) {
     initialView = "verification-pending";
+    const onboarded = await hasCompletedOnboarding(user.id, supabase).catch(() => true);
+    needsOnboarding = !onboarded;
+    resolvedDestination = needsOnboarding ? "/onboarding" : requestedNext;
   } else if (status === "error") {
     initialView = "verification-error";
   } else {
-    // No session and no explicit failure: the link was not usable. Showing the
-    // pending screen here would tell the student to wait for something that has
-    // already failed.
     initialView = "verification-error";
   }
 
   return (
     <AuthExperience
       initialView={initialView}
-      nextPath={nextPath}
-      sessionUser={user ? { firstName: readFirstName(user.user_metadata) } : null}
+      nextPath={resolvedDestination}
+      sessionUser={
+        isConfirmed && user
+          ? {
+              firstName: readFirstName(user.user_metadata),
+              needsOnboarding
+            }
+          : null
+      }
+      initialEmail={user?.email ?? null}
     />
   );
 }

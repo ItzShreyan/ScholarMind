@@ -13,7 +13,12 @@
     "verify:uploads": "node scripts/verify-upload-formats.mjs",
     "verify:email": "node scripts/verify-email-normalisation.mjs",
     "verify:chat-upgrades": "node scripts/verify-chat-upgrades.mjs",
-    "verify:upload-queue": "node scripts/verify-upload-queue.mjs"
+    "verify:upload-queue": "node scripts/verify-upload-queue.mjs",
+    "verify:tokens": "node scripts/verify-token-usage.mjs",
+    "verify:parsers": "node scripts/verify-document-parsers.mjs",
+    "verify:browser": "node scripts/verify-browser-safety.mjs",
+    "verify:host": "node scripts/verify-host-controls.mjs",
+    "verify:sources": "node scripts/verify-source-pipeline.mjs"
   },
   "dependencies": {
     "@arcjet/next": "^1.5.0",

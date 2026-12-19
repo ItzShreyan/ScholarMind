@@ -79,7 +79,6 @@ export async function POST(req: Request) {
       await supabase.from("study_site_events").insert({
         visitor_key: user.id,
         user_id: user.id,
-        user_email: user.email ?? null,
         event_type: "feature_use",
         page: "/onboarding",
         feature: "onboarding_completed",

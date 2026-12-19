@@ -79,7 +79,6 @@ export async function POST(req: Request) {
         await supabase.from("study_site_events").insert({
           visitor_key: actorKey,
           user_id: user.id,
-          user_email: user.email ?? null,
           event_type: "feature_use",
           page: body.sessionId ? `/dashboard/workspace/${body.sessionId}` : "/dashboard",
           feature: "insights",

@@ -1,25 +1,18 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { BarChart3, Crown, Eye, LineChart, Settings2, Users } from "lucide-react";
-import type { SiteSettings } from "@/lib/site-settings";
+import { useCallback, useEffect, useState } from "react";
+import {
+  Activity,
+  BarChart3,
+  CheckCircle2,
+  Megaphone,
+  RefreshCw,
+  ShieldCheck,
+  Sliders,
+  XCircle
+} from "lucide-react";
+import type { BannerAudience, BannerType, FeatureFlags, SiteSettings } from "@/lib/site-settings";
 import { normalizeErrorMessage } from "@/lib/ai/util";
-
-type SiteEvent = {
-  id: string;
-  visitor_key: string;
-  user_id: string | null;
-  user_email: string | null;
-  event_type: "page_view" | "feature_use" | "source_search" | "source_import";
-  page: string | null;
-  feature: string | null;
-  metadata: Record<string, unknown> | null;
-  created_at: string;
-};
-
-type SubscriptionRow = {
-  plan: "free" | "pro";
-};
 
 type OnboardingRow = {
   discovery_source?: string[] | null;
@@ -32,484 +25,624 @@ type OnboardingRow = {
   completed_at?: string | null;
 };
 
-function formatShortDay(input: string) {
-  return new Date(input).toLocaleDateString("en-GB", { month: "short", day: "numeric" });
-}
+type AnalyticsData = {
+  rangeLabel: string;
+  source: "rpc" | "fallback";
+  users: {
+    totalRegistered: number | null;
+    newInRange: number | null;
+    dau: number;
+    wau: number;
+    mau: number;
+    returningUsers: number | null;
+    onboardingCompleted: number;
+    activatedUsers: number | null;
+    studiosCreated: number | null;
+    sourceUploads: number | null;
+  };
+  featureAdoption: Array<{ feature: string; uniqueUsers: number; events: number }>;
+  ai: {
+    totalRequests: number | null;
+    completedRequests: number | null;
+    failedRequests: number | null;
+    cancelledRequests: number | null;
+    avgLatencyMs: number | null;
+    avgTtftMs: number | null;
+    tokensConsumed: number | null;
+    fallbackCount: number | null;
+    rateLimitErrors: number | null;
+    providerOutages: number | null;
+    byModel: Array<{ model: string; tokens: number; requests: number }>;
+    byFeature: Array<{ feature: string; tokens: number; requests: number }>;
+  };
+  uploads: {
+    attempts: number;
+    succeeded: number;
+    failed: number;
+    extractionFailed: number;
+    avgTransferMs: number | null;
+    avgExtractionMs: number | null;
+    topFormats: Array<{ format: string; count: number }>;
+  };
+  browser: {
+    searches: number;
+    imports: number;
+    navSuccesses: number;
+    navFailures: number;
+    avgLoadMs: number | null;
+  };
+};
 
-function toDisplayLabel(value: string) {
-  return value
-    .replace(/_/g, " ")
-    .replace(/\b\w/g, (char) => char.toUpperCase());
+type DiagnosticsData = {
+  db: { connected: boolean; latencyMs: number; error: string | null };
+  provider: {
+    openRouterKeyCount: number;
+    cooldowns: Array<{ key: string; failure: string; reason: string; expiresInMs: number }>;
+    routing: { pro: string; flash: string; vision: string; fallbacks: Record<string, string[]> };
+  };
+  envPresence: Array<{ name: string; present: boolean }>;
+  deployment: { nodeVersion: string; environment: string; commitRef: string | null; context: string | null };
+  diagnosticsSource: "rpc" | "unavailable";
+  diagnostics: {
+    recentProviderErrors: Array<{ id: string; model: string | null; errorClass: string | null; createdAt: string }>;
+    failedJobs: Array<{ id: string; action: string; errorCode: string | null; errorMessage: string | null }>;
+    extractionFailures: Array<{ id: string; fileType: string; error: string | null }>;
+    slowBrowserRequests: Array<{ id: string; feature: string | null; elapsedMs: number }>;
+  };
+};
+
+type TabKey = "analytics" | "banner" | "controls" | "diagnostics";
+type RangeKey = "today" | "7d" | "30d" | "90d" | "custom";
+
+const FEATURE_LABELS: Array<{ key: keyof FeatureFlags; label: string; hint: string }> = [
+  { key: "aiChat", label: "AI Chat", hint: "Allow conversational tutor requests" },
+  { key: "studyTools", label: "Study tool generation", hint: "Notes, quizzes, flashcards, exams" },
+  { key: "webSearch", label: "Web search", hint: "Built-in browser and source search" },
+  { key: "deepResearch", label: "Deep research", hint: "Multi-query cross-checked research" },
+  { key: "imageAnalysis", label: "Image analysis", hint: "Send uploaded images to vision model" },
+  { key: "uploads", label: "Uploads", hint: "Allow uploading new studio files" },
+  { key: "googleAuth", label: "Google authentication", hint: "Show Google sign-in/sign-up" },
+  { key: "onboarding", label: "New user onboarding", hint: "Require onboarding wizard" },
+  { key: "announcements", label: "Announcements", hint: "Render active maintenance banners" },
+  { key: "proModel", label: "Pro model", hint: "Allow escalation to Pro tier" },
+  { key: "visionModel", label: "Vision model", hint: "Allow multimodal image routing" },
+  { key: "providerFailover", label: "Provider failover", hint: "Auto-rotate fallback models" }
+];
+
+function metric(value: number | null | undefined, suffix = ""): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return `${value.toLocaleString()}${suffix}`;
 }
 
 export function HostPanel({
-  initialEvents,
-  initialSubscriptions,
   initialSettings,
   initialOnboarding = []
 }: {
-  initialEvents: SiteEvent[];
-  initialSubscriptions: SubscriptionRow[];
   initialSettings: SiteSettings;
   initialOnboarding?: OnboardingRow[];
 }) {
-  const [settings, setSettings] = useState(initialSettings);
-  const [status, setStatus] = useState<string>("");
+  const [tab, setTab] = useState<TabKey>("analytics");
+  const [settings, setSettings] = useState<SiteSettings>(initialSettings);
+  const [status, setStatus] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const analytics = useMemo(() => {
-    const now = Date.now();
-    const tenMinutesAgo = now - 1000 * 60 * 10;
-    const thirtyDaysAgo = now - 1000 * 60 * 60 * 24 * 30;
-    const sevenDaysAgo = now - 1000 * 60 * 60 * 24 * 6;
+  const [range, setRange] = useState<RangeKey>("30d");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
+  const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsData | null>(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+  const [loadingDiagnostics, setLoadingDiagnostics] = useState(false);
 
-    const pageViews = initialEvents.filter((event) => event.event_type === "page_view");
-    const recentPageViews = pageViews.filter((event) => new Date(event.created_at).getTime() >= thirtyDaysAgo);
-    const activeVisitors = new Set(
-      pageViews
-        .filter((event) => new Date(event.created_at).getTime() >= tenMinutesAgo)
-        .map((event) => event.user_id || event.visitor_key)
-        .filter(Boolean)
-    ).size;
-    const uniqueVisitors = new Set(
-      recentPageViews.map((event) => event.user_id || event.visitor_key).filter(Boolean)
-    ).size;
-    const proUsers = initialSubscriptions.filter((row) => row.plan === "pro").length;
-
-    const featureCounts = new Map<string, number>();
-    initialEvents
-      .filter((event) => event.event_type === "feature_use" && event.feature)
-      .forEach((event) => {
-        const key = event.feature || "unknown";
-        featureCounts.set(key, (featureCounts.get(key) ?? 0) + 1);
-      });
-
-    const featureUsage = Array.from(featureCounts.entries())
-      .map(([feature, count]) => ({ feature, count }))
-      .sort((left, right) => right.count - left.count);
-
-    const mostPopularFeature = featureUsage[0]?.feature ?? "None yet";
-
-    const visitsByDay = Array.from({ length: 7 }, (_, index) => {
-      const date = new Date(sevenDaysAgo + index * 1000 * 60 * 60 * 24);
-      const dayStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-      const dayEnd = dayStart + 1000 * 60 * 60 * 24;
-      const count = pageViews.filter((event) => {
-        const timestamp = new Date(event.created_at).getTime();
-        return timestamp >= dayStart && timestamp < dayEnd;
-      }).length;
-
-      return {
-        label: formatShortDay(date.toISOString()),
-        count
-      };
-    });
-
-    const topPages = Array.from(
-      pageViews.reduce((accumulator, event) => {
-        const key = event.page || "Unknown";
-        accumulator.set(key, (accumulator.get(key) ?? 0) + 1);
-        return accumulator;
-      }, new Map<string, number>())
-    )
-      .map(([page, count]) => ({ page, count }))
-      .sort((left, right) => right.count - left.count)
-      .slice(0, 5);
-
-    const topValues = (values: string[]) =>
-      Array.from(
-        values.reduce((accumulator, value) => {
-          const key = value || "Unknown";
-          accumulator.set(key, (accumulator.get(key) ?? 0) + 1);
-          return accumulator;
-        }, new Map<string, number>())
-      )
-        .map(([label, count]) => ({ label, count }))
-        .sort((left, right) => right.count - left.count)
-        .slice(0, 6);
-
-    const onboarding = {
-      completed: initialOnboarding.filter((row) => row.completed_at).length,
-      educationLevels: topValues(initialOnboarding.map((row) => row.education_level || "").filter(Boolean)),
-      countries: topValues(initialOnboarding.map((row) => row.country || "").filter(Boolean)),
-      stages: topValues(initialOnboarding.map((row) => row.curriculum_stage || "").filter(Boolean)),
-      subjects: topValues(initialOnboarding.flatMap((row) => row.subjects ?? [])),
-      learningStyles: topValues(initialOnboarding.flatMap((row) => row.learning_style ?? [])),
-      goals: topValues(initialOnboarding.map((row) => row.goal || "").filter(Boolean)),
-      discovery: topValues(initialOnboarding.flatMap((row) => row.discovery_source ?? []))
-    };
-
-    return {
-      activeVisitors,
-      uniqueVisitors,
-      totalVisits: recentPageViews.length,
-      proUsers,
-      mostPopularFeature,
-      featureUsage,
-      visitsByDay,
-      topPages,
-      onboarding
-    };
-  }, [initialEvents, initialOnboarding, initialSubscriptions]);
-
-  const apiUsageWarnings = useMemo(() => {
-    const warnings: string[] = [];
-
-    if (settings.aiDailyLimit <= 20) {
-      warnings.push(`Free users only have ${settings.aiDailyLimit} AI runs per day right now, so they may hit the cap quickly.`);
+  const fetchAnalytics = useCallback(async () => {
+    setLoadingAnalytics(true);
+    try {
+      const qs = new URLSearchParams({ range });
+      if (range === "custom" && customStart) qs.set("start", customStart);
+      if (range === "custom" && customEnd) qs.set("end", customEnd);
+      const res = await fetch(`/api/host/analytics?${qs.toString()}`, { cache: "no-store" });
+      if (res.ok) {
+        setAnalytics((await res.json()) as AnalyticsData);
+      }
+    } finally {
+      setLoadingAnalytics(false);
     }
-    if (settings.aiHourlyLimit <= 4) {
-      warnings.push(`Hourly AI usage is tight at ${settings.aiHourlyLimit} run(s) per hour, which can feel restrictive during peak study times.`);
-    }
-    if (settings.toolDailyLimit <= 6) {
-      warnings.push(`Study tool runs are capped at ${settings.toolDailyLimit} per day.`);
-    }
-    if (settings.chatDailyLimit <= 10) {
-      warnings.push(`AI tutor chat is capped at ${settings.chatDailyLimit} messages per day.`);
-    }
-    if (settings.examWeeklyLimit <= 1) {
-      warnings.push(`Full mock exam generation is capped at ${settings.examWeeklyLimit} per week.`);
-    }
-    if (settings.examPracticeWeeklyLimit <= 3) {
-      warnings.push(`Practice question sets are capped at ${settings.examPracticeWeeklyLimit} per week.`);
-    }
+  }, [customEnd, customStart, range]);
 
-    return warnings;
-  }, [
-    settings.aiDailyLimit,
-    settings.aiHourlyLimit,
-    settings.chatDailyLimit,
-    settings.examPracticeWeeklyLimit,
-    settings.examWeeklyLimit,
-    settings.toolDailyLimit
-  ]);
+  const fetchDiagnostics = useCallback(async () => {
+    setLoadingDiagnostics(true);
+    try {
+      const res = await fetch("/api/host/diagnostics", { cache: "no-store" });
+      if (res.ok) {
+        setDiagnostics((await res.json()) as DiagnosticsData);
+      }
+    } finally {
+      setLoadingDiagnostics(false);
+    }
+  }, []);
 
-  const saveSettings = async () => {
+  useEffect(() => {
+    void fetchAnalytics();
+  }, [fetchAnalytics]);
+
+  useEffect(() => {
+    if (tab === "diagnostics" && !diagnostics) {
+      void fetchDiagnostics();
+    }
+  }, [diagnostics, fetchDiagnostics, tab]);
+
+  const saveSettings = async (override?: Partial<SiteSettings> & { bumpBannerRevision?: boolean }) => {
     setSaving(true);
     setStatus("");
-
     try {
-      const response = await fetch("/api/host/settings", {
+      const payload = { ...settings, ...(override ?? {}) };
+      const res = await fetch("/api/host/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(settings)
+        body: JSON.stringify(payload)
       });
-      const json = await response.json();
-
-      if (!response.ok) {
-        throw new Error(normalizeErrorMessage(json.error, "Unable to save host settings."));
-      }
-
-      setSettings(json.settings);
-      setStatus("Host settings saved.");
+      const json = await res.json();
+      if (!res.ok) throw new Error(normalizeErrorMessage(json.error, "Unable to save settings."));
+      setSettings(json.settings as SiteSettings);
+      setStatus("Saved and applied across ScholarMind.");
     } catch (error) {
-      setStatus(normalizeErrorMessage(error, "Unable to save host settings."));
+      setStatus(normalizeErrorMessage(error, "Unable to save settings."));
     } finally {
       setSaving(false);
     }
   };
 
-  const maxVisitCount = Math.max(1, ...analytics.visitsByDay.map((entry) => entry.count));
-  const maxFeatureCount = Math.max(1, ...analytics.featureUsage.map((entry) => entry.count));
+  const toggleFlag = (key: keyof FeatureFlags) => {
+    setSettings((cur) => ({
+      ...cur,
+      featureFlags: { ...cur.featureFlags, [key]: !cur.featureFlags[key] }
+    }));
+  };
+
+  const completedOnboarding = initialOnboarding.filter((r) => r.completed_at).length;
 
   return (
-    <main className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 pb-10 pt-4 md:px-6">
-      <section className="panel panel-border rounded-[32px] p-6">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-          <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-[0.32em] text-[var(--accent-sky)]">Host panel</p>
-            <h1 className="text-3xl font-semibold md:text-4xl">ScholarMind command deck</h1>
-            <p className="muted max-w-3xl text-sm md:text-base">
-              Shift-click the logo with your owner account to open this panel and keep an eye on traffic, feature
-              momentum, Pro readiness, and live site settings.
+    <main className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 pb-12 pt-4 md:px-6">
+      <section className="panel panel-border rounded-[28px] p-6">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-[0.28em] text-[var(--accent-sky)]">
+              Owner Command Deck
+            </p>
+            <h1 className="mt-1 text-3xl font-semibold">Host Panel</h1>
+            <p className="muted mt-1 text-sm">
+              Server-enforced controls, token budgets, maintenance scheduling, and privacy-safe analytics.
             </p>
           </div>
-          <div className="rounded-[24px] border border-white/10 bg-white/8 px-4 py-3 text-sm">
-            <p className="muted text-xs uppercase tracking-[0.24em]">Most popular</p>
-            <p className="mt-1 text-lg font-semibold">{toDisplayLabel(analytics.mostPopularFeature)}</p>
-          </div>
+          {status ? (
+            <p className="rounded-full bg-[color:var(--surface-2)] px-4 py-1.5 text-xs font-medium text-[color:var(--text-1)]">
+              {status}
+            </p>
+          ) : null}
         </div>
-      </section>
 
-      <section className="panel rounded-[30px] p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.24em] text-[var(--accent-sky)]">Onboarding analytics</p>
-            <h2 className="mt-2 text-xl font-semibold">Who ScholarMind is serving</h2>
-          </div>
-          <div className="rounded-full bg-white/10 px-4 py-2 text-sm font-medium">
-            {analytics.onboarding.completed} completed
-          </div>
-        </div>
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          {[
-            ["Education", analytics.onboarding.educationLevels],
-            ["Country", analytics.onboarding.countries],
-            ["Stage", analytics.onboarding.stages],
-            ["Subjects", analytics.onboarding.subjects],
-            ["Learning style", analytics.onboarding.learningStyles],
-            ["Goals", analytics.onboarding.goals],
-            ["Discovery", analytics.onboarding.discovery]
-          ].map(([label, rows]) => (
-            <div key={label as string} className="rounded-[24px] bg-white/8 p-4">
-              <p className="text-sm font-semibold">{label as string}</p>
-              <div className="mt-3 space-y-2">
-                {(rows as Array<{ label: string; count: number }>).length ? (
-                  (rows as Array<{ label: string; count: number }>).map((row) => (
-                    <div key={`${label}-${row.label}`} className="flex items-center justify-between gap-3 text-xs">
-                      <span className="muted">{toDisplayLabel(row.label)}</span>
-                      <span className="rounded-full bg-white/10 px-2 py-1">{row.count}</span>
-                    </div>
-                  ))
-                ) : (
-                  <p className="muted text-xs">No data yet.</p>
-                )}
-              </div>
-            </div>
+        <div className="mt-5 flex flex-wrap gap-2">
+          {(
+            [
+              { key: "analytics", label: "Analytics", icon: BarChart3 },
+              { key: "banner", label: "Announcements & Maintenance", icon: Megaphone },
+              { key: "controls", label: "AI Usage & Features", icon: Sliders },
+              { key: "diagnostics", label: "Provider Health & Diagnostics", icon: Activity }
+            ] as const
+          ).map(({ key, label, icon: Icon }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setTab(key)}
+              className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold transition ${
+                tab === key
+                  ? "bg-[var(--fg)] text-[var(--bg)]"
+                  : "bg-[color:var(--surface-2)] text-[color:var(--text-2)] hover:text-[color:var(--text-1)]"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {label}
+            </button>
           ))}
         </div>
       </section>
 
-      <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        {[
-          {
-            label: "Live visitors",
-            value: analytics.activeVisitors,
-            icon: Users,
-            note: "Unique visitors seen in the last 10 minutes"
-          },
-          {
-            label: "30-day visits",
-            value: analytics.totalVisits,
-            icon: Eye,
-            note: "Page views tracked across the public site and app"
-          },
-          {
-            label: "30-day learners",
-            value: analytics.uniqueVisitors,
-            icon: LineChart,
-            note: "Unique signed-in or anonymous visitors in the last month"
-          },
-          {
-            label: "Pro users",
-            value: analytics.proUsers,
-            icon: Crown,
-            note: "Counts active Pro plan rows once billing goes live"
-          }
-        ].map((card) => (
-          <div key={card.label} className="panel rounded-[28px] p-5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="muted text-xs uppercase tracking-[0.24em]">{card.label}</p>
-                <p className="mt-3 text-3xl font-semibold">{card.value}</p>
-              </div>
-              <card.icon className="h-5 w-5 text-[var(--accent-sky)]" />
-            </div>
-            <p className="muted mt-4 text-sm">{card.note}</p>
-          </div>
-        ))}
-      </section>
-
-      <section className="grid gap-4 xl:grid-cols-[1.35fr_0.95fr]">
-        <div className="panel rounded-[30px] p-5">
-          <div className="mb-4 flex items-center gap-2">
-            <BarChart3 className="h-5 w-5 text-[var(--accent-coral)]" />
-            <h2 className="text-xl font-semibold">Visits over the last 7 days</h2>
-          </div>
-          <div className="grid grid-cols-7 items-end gap-3">
-            {analytics.visitsByDay.map((entry) => (
-              <div key={entry.label} className="flex flex-col items-center gap-2">
-                <div className="muted text-xs">{entry.count}</div>
-                <div className="flex h-44 w-full items-end rounded-[20px] border border-white/8 bg-white/4 p-2">
-                  <div
-                    className="w-full rounded-[14px] bg-[linear-gradient(180deg,var(--accent-sky),var(--accent-coral))]"
-                    style={{ height: `${Math.max(10, (entry.count / maxVisitCount) * 100)}%` }}
+      {tab === "analytics" ? (
+        <section className="space-y-4">
+          <div className="panel flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(["today", "7d", "30d", "90d", "custom"] as RangeKey[]).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setRange(r)}
+                  className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                    range === r ? "bg-[var(--fg)] text-[var(--bg)]" : "bg-[color:var(--surface-2)] text-[color:var(--text-2)]"
+                  }`}
+                >
+                  {r === "today" ? "Today" : r === "custom" ? "Custom" : r.toUpperCase()}
+                </button>
+              ))}
+              {range === "custom" ? (
+                <div className="flex items-center gap-2 pl-2 text-xs">
+                  <input
+                    type="date"
+                    value={customStart}
+                    onChange={(e) => setCustomStart(e.target.value)}
+                    className="rounded-lg bg-[color:var(--surface-2)] px-2 py-1"
+                  />
+                  <span>to</span>
+                  <input
+                    type="date"
+                    value={customEnd}
+                    onChange={(e) => setCustomEnd(e.target.value)}
+                    className="rounded-lg bg-[color:var(--surface-2)] px-2 py-1"
                   />
                 </div>
-                <div className="muted text-xs">{entry.label}</div>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2 text-xs text-[color:var(--text-3)]">
+              <span>{analytics?.rangeLabel ?? "Loading…"}</span>
+              <button
+                type="button"
+                onClick={() => void fetchAnalytics()}
+                className="inline-flex items-center gap-1 rounded-full bg-[color:var(--surface-2)] px-3 py-1 font-medium text-[color:var(--text-1)]"
+              >
+                <RefreshCw className={`h-3 w-3 ${loadingAnalytics ? "animate-spin" : ""}`} />
+                Refresh
+              </button>
+            </div>
+          </div>
+
+          {analytics?.source === "fallback" ? (
+            <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
+              Showing partial metrics from events. Run <code>supabase/migration_host_analytics.sql</code> to enable full server-side aggregation (registered users, AI tokens, latency, upload timings).
+            </p>
+          ) : null}
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            {[
+              ["Registered users", metric(analytics?.users.totalRegistered)],
+              ["New in range", metric(analytics?.users.newInRange)],
+              ["DAU / WAU / MAU", `${metric(analytics?.users.dau)} / ${metric(analytics?.users.wau)} / ${metric(analytics?.users.mau)}`],
+              ["Onboarding done", metric(analytics?.users.onboardingCompleted ?? completedOnboarding)],
+              ["Studios / Uploads", `${metric(analytics?.users.studiosCreated)} / ${metric(analytics?.users.sourceUploads)}`]
+            ].map(([label, val]) => (
+              <div key={label} className="panel rounded-2xl p-4">
+                <p className="muted text-[11px] uppercase tracking-[0.12em]">{label}</p>
+                <p className="mt-2 text-xl font-semibold tabular-nums">{val}</p>
               </div>
             ))}
           </div>
-        </div>
 
-        <div className="panel rounded-[30px] p-5">
-          <div className="mb-4 flex items-center gap-2">
-            <LineChart className="h-5 w-5 text-[var(--accent-gold)]" />
-            <h2 className="text-xl font-semibold">Feature usage</h2>
-          </div>
-          <div className="space-y-3">
-            {analytics.featureUsage.length ? (
-              analytics.featureUsage.slice(0, 8).map((entry) => (
-                <div key={entry.feature} className="space-y-2">
-                  <div className="flex items-center justify-between gap-3 text-sm">
-                    <span>{toDisplayLabel(entry.feature)}</span>
-                    <span className="muted">{entry.count}</span>
-                  </div>
-                  <div className="h-3 rounded-full bg-white/8">
-                    <div
-                      className="h-full rounded-full bg-[linear-gradient(90deg,var(--accent-coral),var(--accent-sky))]"
-                      style={{ width: `${Math.max(12, (entry.count / maxFeatureCount) * 100)}%` }}
-                    />
-                  </div>
-                </div>
-              ))
-            ) : (
-              <p className="muted text-sm">Feature usage will appear here after people start using the study tools.</p>
-            )}
-          </div>
-        </div>
-      </section>
+          <div className="grid gap-4 lg:grid-cols-3">
+            <div className="panel rounded-2xl p-5">
+              <h2 className="text-sm font-semibold">AI Analytics</h2>
+              <dl className="mt-3 space-y-2 text-xs">
+                <div className="flex justify-between"><dt className="muted">Total / Completed</dt><dd className="font-semibold tabular-nums">{metric(analytics?.ai.totalRequests)} / {metric(analytics?.ai.completedRequests)}</dd></div>
+                <div className="flex justify-between"><dt className="muted">Failed / Cancelled</dt><dd className="font-semibold tabular-nums">{metric(analytics?.ai.failedRequests)} / {metric(analytics?.ai.cancelledRequests)}</dd></div>
+                <div className="flex justify-between"><dt className="muted">Tokens consumed</dt><dd className="font-semibold tabular-nums">{metric(analytics?.ai.tokensConsumed)}</dd></div>
+                <div className="flex justify-between"><dt className="muted">Avg latency / TTFT</dt><dd className="font-semibold tabular-nums">{metric(analytics?.ai.avgLatencyMs, "ms")} / {metric(analytics?.ai.avgTtftMs, "ms")}</dd></div>
+                <div className="flex justify-between"><dt className="muted">Fallbacks / 429s / Outages</dt><dd className="font-semibold tabular-nums">{metric(analytics?.ai.fallbackCount)} / {metric(analytics?.ai.rateLimitErrors)} / {metric(analytics?.ai.providerOutages)}</dd></div>
+              </dl>
+            </div>
 
-      <section className="grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">
-        <div className="panel rounded-[30px] p-5">
-          <div className="mb-4 flex items-center gap-2">
-            <Settings2 className="h-5 w-5 text-[var(--accent-sky)]" />
-            <h2 className="text-xl font-semibold">Site settings</h2>
+            <div className="panel rounded-2xl p-5">
+              <h2 className="text-sm font-semibold">Upload Analytics</h2>
+              <dl className="mt-3 space-y-2 text-xs">
+                <div className="flex justify-between"><dt className="muted">Attempts / Succeeded</dt><dd className="font-semibold tabular-nums">{metric(analytics?.uploads.attempts)} / {metric(analytics?.uploads.succeeded)}</dd></div>
+                <div className="flex justify-between"><dt className="muted">Failed uploads</dt><dd className="font-semibold tabular-nums">{metric(analytics?.uploads.failed)}</dd></div>
+                <div className="flex justify-between"><dt className="muted">Extraction failures</dt><dd className="font-semibold tabular-nums">{metric(analytics?.uploads.extractionFailed)}</dd></div>
+                <div className="flex justify-between"><dt className="muted">Avg transfer / extraction</dt><dd className="font-semibold tabular-nums">{metric(analytics?.uploads.avgTransferMs, "ms")} / {metric(analytics?.uploads.avgExtractionMs, "ms")}</dd></div>
+              </dl>
+            </div>
+
+            <div className="panel rounded-2xl p-5">
+              <h2 className="text-sm font-semibold">Browser Analytics</h2>
+              <dl className="mt-3 space-y-2 text-xs">
+                <div className="flex justify-between"><dt className="muted">Searches</dt><dd className="font-semibold tabular-nums">{metric(analytics?.browser.searches)}</dd></div>
+                <div className="flex justify-between"><dt className="muted">Imported sources</dt><dd className="font-semibold tabular-nums">{metric(analytics?.browser.imports)}</dd></div>
+                <div className="flex justify-between"><dt className="muted">Nav success / failure</dt><dd className="font-semibold tabular-nums">{metric(analytics?.browser.navSuccesses)} / {metric(analytics?.browser.navFailures)}</dd></div>
+                <div className="flex justify-between"><dt className="muted">Avg load time</dt><dd className="font-semibold tabular-nums">{metric(analytics?.browser.avgLoadMs, "ms")}</dd></div>
+              </dl>
+            </div>
           </div>
-          <div className="mb-4 rounded-[22px] border border-white/10 bg-white/6 px-4 py-4 text-sm">
-            <p className="font-semibold">Live for everyone</p>
-            <p className="muted mt-2">
-              The AI limits, research-mode lock, and maintenance banner below apply across the live site, not just your own account.
-            </p>
-          </div>
-          {apiUsageWarnings.length ? (
-            <div className="mb-4 rounded-[22px] border border-[rgba(255,209,102,0.2)] bg-[rgba(255,209,102,0.08)] px-4 py-4 text-sm">
-              <p className="text-xs font-semibold uppercase tracking-[0.22em] text-[var(--accent-gold)]">Usage warning</p>
-              <div className="mt-2 space-y-2">
-                {apiUsageWarnings.map((warning) => (
-                  <p key={warning} className="muted">
-                    {warning}
-                  </p>
+
+          <div className="panel rounded-2xl p-5">
+            <h2 className="text-sm font-semibold">Feature adoption (unique users)</h2>
+            {analytics?.featureAdoption.length ? (
+              <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                {analytics.featureAdoption.map((row) => (
+                  <div key={row.feature} className="rounded-xl bg-[color:var(--surface-2)] p-3 text-xs">
+                    <p className="font-semibold capitalize">{row.feature.replace(/_/g, " ")}</p>
+                    <p className="muted mt-1 tabular-nums">
+                      {row.uniqueUsers} unique user{row.uniqueUsers === 1 ? "" : "s"} · {row.events} runs
+                    </p>
+                  </div>
                 ))}
               </div>
-            </div>
-          ) : null}
-          <div className="grid gap-4">
-            <label className="grid gap-2 text-sm">
-              <span className="muted">AI tutor messages per day</span>
-              <input
-                className="rounded-2xl border border-white/12 bg-white/8 px-4 py-3 outline-none"
-                type="number"
-                min={1}
-                max={200}
-                value={settings.chatDailyLimit}
-                onChange={(event) => setSettings((current) => ({ ...current, chatDailyLimit: Number(event.target.value) }))}
-              />
-            </label>
-            <label className="grid gap-2 text-sm">
-              <span className="muted">Study tool runs per day</span>
-              <input
-                className="rounded-2xl border border-white/12 bg-white/8 px-4 py-3 outline-none"
-                type="number"
-                min={1}
-                max={200}
-                value={settings.toolDailyLimit}
-                onChange={(event) => setSettings((current) => ({ ...current, toolDailyLimit: Number(event.target.value) }))}
-              />
-            </label>
-            <label className="grid gap-2 text-sm">
-              <span className="muted">Free AI runs per day (legacy total cap)</span>
-              <input
-                className="rounded-2xl border border-white/12 bg-white/8 px-4 py-3 outline-none"
-                type="number"
-                min={1}
-                max={200}
-                value={settings.aiDailyLimit}
-                onChange={(event) => setSettings((current) => ({ ...current, aiDailyLimit: Number(event.target.value) }))}
-              />
-            </label>
-            <label className="grid gap-2 text-sm">
-              <span className="muted">Free AI runs per hour</span>
-              <input
-                className="rounded-2xl border border-white/12 bg-white/8 px-4 py-3 outline-none"
-                type="number"
-                min={0}
-                max={100}
-                value={settings.aiHourlyLimit}
-                onChange={(event) => setSettings((current) => ({ ...current, aiHourlyLimit: Number(event.target.value) }))}
-              />
-            </label>
-            <label className="grid gap-2 text-sm">
-              <span className="muted">Full mock exam limit per week</span>
-              <input
-                className="rounded-2xl border border-white/12 bg-white/8 px-4 py-3 outline-none"
-                type="number"
-                min={1}
-                max={20}
-                value={settings.examWeeklyLimit}
-                onChange={(event) =>
-                  setSettings((current) => ({ ...current, examWeeklyLimit: Number(event.target.value) }))
-                }
-              />
-            </label>
-            <label className="grid gap-2 text-sm">
-              <span className="muted">Practice question sets per week</span>
-              <input
-                className="rounded-2xl border border-white/12 bg-white/8 px-4 py-3 outline-none"
-                type="number"
-                min={1}
-                max={20}
-                value={settings.examPracticeWeeklyLimit}
-                onChange={(event) =>
-                  setSettings((current) => ({ ...current, examPracticeWeeklyLimit: Number(event.target.value) }))
-                }
-              />
-            </label>
-            <label className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/6 px-4 py-3 text-sm">
-              <span>Keep Research Mode locked</span>
-              <input
-                type="checkbox"
-                checked={settings.researchModeLocked}
-                onChange={(event) =>
-                  setSettings((current) => ({ ...current, researchModeLocked: event.target.checked }))
-                }
-              />
-            </label>
-            <label className="grid gap-2 text-sm">
-              <span className="muted">Maintenance banner</span>
-              <textarea
-                className="min-h-[108px] rounded-2xl border border-white/12 bg-white/8 px-4 py-3 outline-none"
-                value={settings.maintenanceMessage}
-                onChange={(event) =>
-                  setSettings((current) => ({ ...current, maintenanceMessage: event.target.value }))
-                }
-                placeholder="Optional note for launch days, incidents, or waitlist pushes."
-              />
-            </label>
-            {settings.maintenanceMessage ? (
-              <div className="rounded-[22px] border border-white/10 bg-[linear-gradient(135deg,rgba(255,125,89,0.14),rgba(57,208,255,0.12))] px-4 py-4 text-sm">
-                <p className="text-xs font-semibold uppercase tracking-[0.22em] text-[var(--accent-coral)]">Banner preview</p>
-                <p className="mt-2">{settings.maintenanceMessage}</p>
-              </div>
-            ) : null}
-            <button
-              type="button"
-              onClick={saveSettings}
-              disabled={saving}
-              className="rounded-full bg-[linear-gradient(135deg,var(--accent-coral),var(--accent-gold),var(--accent-sky))] px-5 py-3 text-sm font-semibold text-slate-950 transition disabled:opacity-60"
-            >
-              {saving ? "Saving..." : "Save host settings"}
-            </button>
-            <p className="text-sm text-[var(--accent-sky)]">{status || "Limits save straight into the live site config."}</p>
-          </div>
-        </div>
-
-        <div className="panel rounded-[30px] p-5">
-          <h2 className="text-xl font-semibold">Top pages right now</h2>
-          <div className="mt-4 space-y-3">
-            {analytics.topPages.length ? (
-              analytics.topPages.map((entry, index) => (
-                <div key={`${entry.page}-${index}`} className="flex items-center justify-between gap-3 rounded-2xl border border-white/8 bg-white/4 px-4 py-3">
-                  <span className="truncate text-sm">{entry.page}</span>
-                  <span className="muted text-sm">{entry.count} visit{entry.count === 1 ? "" : "s"}</span>
-                </div>
-              ))
             ) : (
-              <p className="muted text-sm">Page visit data will appear here after telemetry starts flowing.</p>
+              <p className="muted mt-2 text-xs">No feature usage recorded in this period.</p>
             )}
           </div>
-        </div>
-      </section>
+        </section>
+      ) : null}
+
+      {tab === "banner" ? (
+        <section className="panel space-y-5 rounded-2xl p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold">Maintenance &amp; announcement banner</h2>
+              <p className="muted text-xs">
+                Hidden completely unless enabled with non-empty text inside its active window. Revision #{settings.bannerRevision}.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 text-sm font-semibold">
+              <input
+                type="checkbox"
+                checked={settings.bannerEnabled}
+                onChange={(e) => setSettings((s) => ({ ...s, bannerEnabled: e.target.checked }))}
+              />
+              Enable banner
+            </label>
+          </div>
+
+          <textarea
+            rows={3}
+            maxLength={280}
+            value={settings.bannerText}
+            onChange={(e) => setSettings((s) => ({ ...s, bannerText: e.target.value }))}
+            placeholder="Scheduled maintenance on Sunday 02:00–03:00 UTC."
+            className="w-full rounded-xl border border-[color:var(--surface-border)] bg-[color:var(--surface-2)] px-4 py-3 text-sm outline-none"
+          />
+
+          <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
+            <label className="text-xs font-semibold">
+              Type
+              <select
+                value={settings.bannerType}
+                onChange={(e) => setSettings((s) => ({ ...s, bannerType: e.target.value as BannerType }))}
+                className="mt-1 w-full rounded-lg bg-[color:var(--surface-2)] px-3 py-2 text-sm"
+              >
+                <option value="info">Info</option>
+                <option value="maintenance">Maintenance</option>
+                <option value="warning">Warning</option>
+                <option value="success">Success</option>
+              </select>
+            </label>
+            <label className="text-xs font-semibold">
+              Audience
+              <select
+                value={settings.bannerAudience}
+                onChange={(e) => setSettings((s) => ({ ...s, bannerAudience: e.target.value as BannerAudience }))}
+                className="mt-1 w-full rounded-lg bg-[color:var(--surface-2)] px-3 py-2 text-sm"
+              >
+                <option value="all">Everyone</option>
+                <option value="signed_in">Signed-in users</option>
+                <option value="signed_out">Signed-out visitors</option>
+              </select>
+            </label>
+            <label className="text-xs font-semibold">
+              Start time
+              <input
+                type="datetime-local"
+                value={settings.bannerStartsAt ? settings.bannerStartsAt.slice(0, 16) : ""}
+                onChange={(e) =>
+                  setSettings((s) => ({
+                    ...s,
+                    bannerStartsAt: e.target.value ? new Date(e.target.value).toISOString() : null
+                  }))
+                }
+                className="mt-1 w-full rounded-lg bg-[color:var(--surface-2)] px-3 py-2 text-sm"
+              />
+            </label>
+            <label className="text-xs font-semibold">
+              End time
+              <input
+                type="datetime-local"
+                value={settings.bannerEndsAt ? settings.bannerEndsAt.slice(0, 16) : ""}
+                onChange={(e) =>
+                  setSettings((s) => ({
+                    ...s,
+                    bannerEndsAt: e.target.value ? new Date(e.target.value).toISOString() : null
+                  }))
+                }
+                className="mt-1 w-full rounded-lg bg-[color:var(--surface-2)] px-3 py-2 text-sm"
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-6 text-xs font-semibold">
+            <label className="inline-flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={settings.bannerDismissible}
+                onChange={(e) => setSettings((s) => ({ ...s, bannerDismissible: e.target.checked }))}
+              />
+              Dismissible by users (shows close X button)
+            </label>
+            <label className="inline-flex items-center gap-2">
+              Timezone
+              <input
+                value={settings.bannerTimezone}
+                onChange={(e) => setSettings((s) => ({ ...s, bannerTimezone: e.target.value }))}
+                className="rounded-lg bg-[color:var(--surface-2)] px-2.5 py-1 text-xs"
+              />
+            </label>
+          </div>
+
+          {settings.bannerText.trim() ? (
+            <div className="rounded-xl border border-[color:var(--surface-border)] bg-[color:var(--surface-2)] px-4 py-3 text-center text-xs">
+              <span className="mr-2 rounded-full bg-white/10 px-2 py-0.5 uppercase tracking-wide">{settings.bannerType}</span>
+              {settings.bannerText}
+              {settings.bannerDismissible ? <span className="ml-3 opacity-60">×</span> : null}
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void saveSettings({ bumpBannerRevision: true })}
+              className="rounded-full bg-[var(--fg)] px-5 py-2 text-xs font-semibold text-[var(--bg)]"
+            >
+              {saving ? "Saving…" : "Save & publish announcement"}
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void saveSettings({ bannerEnabled: false })}
+              className="rounded-full border border-[color:var(--surface-border)] px-5 py-2 text-xs font-semibold"
+            >
+              Cancel announcement
+            </button>
+          </div>
+        </section>
+      ) : null}
+
+      {tab === "controls" ? (
+        <section className="space-y-4">
+          <div className="panel space-y-4 rounded-2xl p-6">
+            <h2 className="text-lg font-semibold">Token allowances &amp; global safety budgets</h2>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {(
+                [
+                  ["tokenDailyAllowance", "Per-user daily tokens", 1000, 5_000_000],
+                  ["tokenMonthlyAllowance", "Per-user monthly tokens", 1000, 100_000_000],
+                  ["globalDailyTokenBudget", "Global daily token budget", 10_000, 1_000_000_000],
+                  ["globalMonthlyTokenBudget", "Global monthly budget", 10_000, 50_000_000_000],
+                  ["maxConcurrentGenerations", "Max concurrent generations", 1, 10],
+                  ["requestsPerMinute", "Per-user requests / minute", 1, 60]
+                ] as const
+              ).map(([field, label, min, max]) => (
+                <label key={field} className="text-xs font-semibold">
+                  {label}
+                  <input
+                    type="number"
+                    min={min}
+                    max={max}
+                    value={settings[field]}
+                    onChange={(e) => setSettings((s) => ({ ...s, [field]: Number(e.target.value) }))}
+                    className="mt-1 w-full rounded-xl bg-[color:var(--surface-2)] px-3 py-2 text-sm tabular-nums"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className="panel space-y-4 rounded-2xl p-6">
+            <h2 className="text-lg font-semibold">Server-enforced feature controls</h2>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {FEATURE_LABELS.map(({ key, label, hint }) => {
+                const enabled = settings.featureFlags[key];
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={enabled}
+                    onClick={() => toggleFlag(key)}
+                    className="flex items-start justify-between gap-3 rounded-xl border border-[color:var(--surface-border)] bg-[color:var(--surface-2)] p-3 text-left transition hover:brightness-105"
+                  >
+                    <div>
+                      <p className="text-xs font-semibold">{label}</p>
+                      <p className="muted mt-0.5 text-[11px]">{hint}</p>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                        enabled ? "bg-emerald-500/20 text-emerald-400" : "bg-rose-500/20 text-rose-400"
+                      }`}
+                    >
+                      {enabled ? "On" : "Off"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void saveSettings()}
+              className="rounded-full bg-[var(--fg)] px-5 py-2 text-xs font-semibold text-[var(--bg)]"
+            >
+              {saving ? "Saving…" : "Save usage & feature controls"}
+            </button>
+          </div>
+        </section>
+      ) : null}
+
+      {tab === "diagnostics" ? (
+        <section className="space-y-4">
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => void fetchDiagnostics()}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[color:var(--surface-2)] px-3.5 py-1.5 text-xs font-semibold"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingDiagnostics ? "animate-spin" : ""}`} />
+              Refresh diagnostics
+            </button>
+          </div>
+
+          {diagnostics ? (
+            <>
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="panel rounded-2xl p-5">
+                  <h2 className="flex items-center gap-2 text-sm font-semibold">
+                    <ShieldCheck className="h-4 w-4 text-[var(--accent-sky)]" />
+                    Database &amp; Deployment
+                  </h2>
+                  <dl className="mt-3 space-y-2 text-xs">
+                    <div className="flex justify-between"><dt className="muted">Database</dt><dd className={diagnostics.db.connected ? "text-emerald-400" : "text-rose-400"}>{diagnostics.db.connected ? `Connected (${diagnostics.db.latencyMs}ms)` : diagnostics.db.error || "Error"}</dd></div>
+                    <div className="flex justify-between"><dt className="muted">OpenRouter keys configured</dt><dd className="font-semibold tabular-nums">{diagnostics.provider.openRouterKeyCount}</dd></div>
+                    <div className="flex justify-between"><dt className="muted">Active Pro / Flash / Vision</dt><dd className="truncate pl-4 font-mono text-[10px]">{diagnostics.provider.routing.pro}</dd></div>
+                    <div className="flex justify-between"><dt className="muted">Runtime / Env</dt><dd>{diagnostics.deployment.nodeVersion} · {diagnostics.deployment.environment}</dd></div>
+                    {diagnostics.deployment.commitRef ? (
+                      <div className="flex justify-between"><dt className="muted">Commit</dt><dd className="font-mono text-[10px]">{diagnostics.deployment.commitRef.slice(0, 8)}</dd></div>
+                    ) : null}
+                  </dl>
+                </div>
+
+                <div className="panel rounded-2xl p-5">
+                  <h2 className="text-sm font-semibold">Environment variable presence</h2>
+                  <ul className="mt-3 grid gap-1.5 text-xs sm:grid-cols-2">
+                    {diagnostics.envPresence.map((item) => (
+                      <li key={item.name} className="flex items-center justify-between gap-2 rounded-lg bg-[color:var(--surface-2)] px-2.5 py-1.5">
+                        <span className="truncate font-mono text-[10px]">{item.name}</span>
+                        {item.present ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                        ) : (
+                          <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="panel rounded-2xl p-5">
+                  <h2 className="text-sm font-semibold">Recent provider errors</h2>
+                  <p className="muted mt-2 text-xs">
+                    {diagnostics.diagnostics.recentProviderErrors.length
+                      ? `${diagnostics.diagnostics.recentProviderErrors.length} recorded`
+                      : "No recent provider errors."}
+                  </p>
+                </div>
+                <div className="panel rounded-2xl p-5">
+                  <h2 className="text-sm font-semibold">Failed generation jobs &amp; extractions</h2>
+                  <p className="muted mt-2 text-xs">
+                    Jobs failed: {diagnostics.diagnostics.failedJobs.length} · Extraction failures:{" "}
+                    {diagnostics.diagnostics.extractionFailures.length} · Slow browser requests:{" "}
+                    {diagnostics.diagnostics.slowBrowserRequests.length}
+                  </p>
+                </div>
+              </div>
+            </>
+          ) : (
+            <p className="muted text-xs">Loading diagnostics…</p>
+          )}
+        </section>
+      ) : null}
     </main>
   );
 }

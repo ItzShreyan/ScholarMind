@@ -1,3 +1,4 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { inferFileMimeType, isImageDocument } from "@/lib/documents/formats";
 import type { AIImageAttachment } from "@/types";
@@ -31,11 +32,12 @@ export type VisionAttachmentResult = {
  */
 export async function loadVisionAttachments(
   userId: string,
-  sessionId?: string
+  sessionId?: string,
+  existingClient?: SupabaseClient
 ): Promise<VisionAttachmentResult> {
   if (!sessionId) return { attachments: [], warnings: [] };
 
-  const supabase = await createClient();
+  const supabase = existingClient ?? (await createClient());
   const { data, error } = await supabase
     .from("study_files")
     .select("file_name, file_type, storage_path, source_enabled, created_at")

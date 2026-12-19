@@ -95,10 +95,13 @@ function MarkdownBody({
 export const RichStudyText = memo(function RichStudyText({
   content,
   compact = false,
+  isStreaming = false,
   onAction
 }: {
   content: string;
   compact?: boolean;
+  /** True while tokens are still arriving so incomplete JSON blocks show a placeholder. */
+  isStreaming?: boolean;
   /**
    * Optional. Supplied only by the chat message render, which is the one place
    * with a send function. When absent, interactive blocks render their static
@@ -138,7 +141,7 @@ export const RichStudyText = memo(function RichStudyText({
 
       const blockLanguage = readBlockLanguage(className);
       if (blockLanguage) {
-        const block = renderChatBlock(blockLanguage, code);
+        const block = renderChatBlock(blockLanguage, code, isStreaming);
         if (block) return block;
       }
 
@@ -190,7 +193,7 @@ export const RichStudyText = memo(function RichStudyText({
     });
 
     return build(0);
-  }, []);
+  }, [isStreaming]);
 
   return (
     <BlockActionContext.Provider value={onAction ?? null}>

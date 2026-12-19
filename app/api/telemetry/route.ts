@@ -35,7 +35,6 @@ export async function POST(req: Request) {
     await supabase.from("study_site_events").insert({
       visitor_key: body.visitorKey || user?.id || "anonymous",
       user_id: user?.id ?? null,
-      user_email: user?.email ?? null,
       event_type: body.eventType,
       page: body.page ?? null,
       feature: body.feature ?? null,

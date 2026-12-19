@@ -1,37 +1,64 @@
 /**
- * Email canonicalisation for ScholarMind.
+ * Email canonicalisation & display policy for ScholarMind.
  *
- * One rule, applied consistently to every flow the app drives (sign-up,
- * sign-in, password recovery, verification resend and address display):
+ * General rule:
+ *   trim → lowercase → for Gmail/Googlemail only, drop a non-empty "+tag"
+ *   suffix so `alexsmith+123@gmail.com` maps to `alexsmith@gmail.com`.
  *
- *   trim → lowercase → for Gmail only, drop a non-empty "+tag" suffix
- *
- * Gmail (and Googlemail) ignore everything from the first "+" to the "@" when
- * delivering mail, so `alex+2026-study@gmail.com` is the same mailbox as
- * `alex@gmail.com`. Treating them as one account prevents a student creating a
- * second ScholarMind account for the same inbox by appending a tag.
+ * Configurable exception:
+ *   Base Gmail addresses listed in `AUTH_GMAIL_PLUS_PRESERVE_ADDRESSES`
+ *   (or its public non-secret mirror `NEXT_PUBLIC_AUTH_GMAIL_PLUS_PRESERVE_ADDRESSES`)
+ *   keep their full plus-tagged address verbatim — e.g.:
+ *     shreyanmadi+41231289129@gmail.com → shreyanmadi+41231289129@gmail.com
  *
  * Deliberately NOT done:
- *   - dots are not removed from Gmail addresses. `a.b@gmail.com` reaches the
- *     same inbox, but accounts may already exist under the dotted form and
- *     merging identities is not this function's job.
- *   - plus-addressing is preserved for every other domain. Not all providers
- *     support it (and some treat "+" as a different mailbox), so stripping it
- *     anywhere else could silently merge two distinct accounts.
- *
- * This function never touches Google OAuth identity: the provider decides the
- * email it asserts, and that value is used exactly as Supabase stores it.
+ *   - dots are not removed from Gmail addresses.
+ *   - plus-addressing is never stripped for Outlook, Hotmail, Yahoo, iCloud,
+ *     school or custom domains.
+ *   - Google OAuth identity is never rewritten.
  */
 
 const PLUS_TAG_DOMAINS = new Set(["gmail.com", "googlemail.com"]);
 
+const DEFAULT_PRESERVE_ADDRESSES = ["shreyanmadi@gmail.com"];
+
+function parsePreserveList(raw?: string): Set<string> {
+  const entries = (raw ?? "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+
+  const set = new Set<string>();
+  for (const entry of entries) {
+    set.add(entry);
+    const at = entry.lastIndexOf("@");
+    if (at > 0) {
+      const local = entry.slice(0, at);
+      const domain = entry.slice(at + 1);
+      if (domain === "googlemail.com") set.add(`${local}@gmail.com`);
+      if (domain === "gmail.com") set.add(`${local}@googlemail.com`);
+    }
+  }
+  return set;
+}
+
+export function getPreservedGmailBaseAddresses(override?: string[]): Set<string> {
+  if (override) {
+    return parsePreserveList(override.join(","));
+  }
+  const envRaw =
+    (typeof process !== "undefined" &&
+      (process.env?.AUTH_GMAIL_PLUS_PRESERVE_ADDRESSES ||
+        process.env?.NEXT_PUBLIC_AUTH_GMAIL_PLUS_PRESERVE_ADDRESSES)) ||
+    DEFAULT_PRESERVE_ADDRESSES.join(",");
+  return parsePreserveList(envRaw);
+}
+
 /**
  * Canonical form of an address for account lookup and creation.
- *
- * Safe on malformed input: anything without a usable local part or domain is
- * returned trimmed and lowercased, unchanged.
+ * Safe on malformed input: returned trimmed and lowercased, unchanged.
  */
-export function canonicalizeEmail(email: string): string {
+export function canonicalizeEmail(email: string, preserveOverride?: string[]): string {
   const normalized = email.trim().toLowerCase();
 
   const separator = normalized.lastIndexOf("@");
@@ -43,20 +70,48 @@ export function canonicalizeEmail(email: string): string {
   if (!PLUS_TAG_DOMAINS.has(domain)) return normalized;
 
   const plusIndex = localPart.indexOf("+");
-  // No tag, the tag is the whole local part ("+tag@gmail.com"), or the tag is
-  // empty ("alex+@gmail.com"): nothing to strip, so leave the address alone.
+  // No tag, leading plus ("+tag@gmail.com"), or empty tag ("alex+@gmail.com"): leave alone.
   if (plusIndex <= 0 || plusIndex === localPart.length - 1) return normalized;
 
-  return `${localPart.slice(0, plusIndex)}@${domain}`;
+  const baseAddress = `${localPart.slice(0, plusIndex)}@${domain}`;
+  const preserveList = getPreservedGmailBaseAddresses(preserveOverride);
+  if (preserveList.has(baseAddress)) {
+    return normalized;
+  }
+
+  return baseAddress;
 }
 
-/** Alias kept for the auth helpers that already imported `normalizeEmail`. */
+/**
+ * Address shown on verification and confirmation screens.
+ * Matches the exact mailbox targeted by Supabase so display never diverges
+ * from the mailbox that receives the verification link.
+ */
+export function displayAuthEmail(email: string, preserveOverride?: string[]): string {
+  return canonicalizeEmail(email, preserveOverride);
+}
+
+/** Alias kept for auth helpers that already imported `normalizeEmail`. */
 export const normalizeEmail = canonicalizeEmail;
 
 /** True when the input carries a Gmail plus-tag that canonicalisation removes. */
-export function hasStrippablePlusTag(email: string): boolean {
+export function hasStrippablePlusTag(email: string, preserveOverride?: string[]): boolean {
   const normalized = email.trim().toLowerCase();
-  return canonicalizeEmail(normalized) !== normalized;
+  return canonicalizeEmail(normalized, preserveOverride) !== normalized;
+}
+
+/** True when a Gmail plus-tag is intentionally preserved by policy. */
+export function isPreservedGmailAlias(email: string, preserveOverride?: string[]): boolean {
+  const normalized = email.trim().toLowerCase();
+  const separator = normalized.lastIndexOf("@");
+  if (separator <= 0 || separator === normalized.length - 1) return false;
+  const localPart = normalized.slice(0, separator);
+  const domain = normalized.slice(separator + 1);
+  if (!PLUS_TAG_DOMAINS.has(domain)) return false;
+  const plusIndex = localPart.indexOf("+");
+  if (plusIndex <= 0 || plusIndex === localPart.length - 1) return false;
+  const baseAddress = `${localPart.slice(0, plusIndex)}@${domain}`;
+  return getPreservedGmailBaseAddresses(preserveOverride).has(baseAddress);
 }
 
 /** "…@gmail.com" — the domain part of a trimmed, lowercased address. */

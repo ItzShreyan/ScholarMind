@@ -17,6 +17,8 @@ const schema = z.object({
 });
 
 import { assertSafeUrl } from "@/lib/security/ssrf-guard";
+import { ADULT_BLOCK_MESSAGE, isAdultUrl } from "@/lib/sources/adult-filter";
+import { getSiteSettings } from "@/lib/site-settings";
 
 export async function POST(req: Request) {
   try {
@@ -27,6 +29,14 @@ export async function POST(req: Request) {
 
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const siteSettings = await getSiteSettings(supabase);
+    if (!siteSettings.featureFlags.webSearch) {
+      return NextResponse.json(
+        { error: "Web source importing is temporarily paused by the site owner.", code: "feature_disabled" },
+        { status: 403 }
+      );
     }
 
     const body = schema.parse(await req.json());
@@ -42,6 +52,9 @@ export async function POST(req: Request) {
       throw new Error("Open or create a studio before importing web sources.");
     }
 
+    if (isAdultUrl(body.url)) {
+      return NextResponse.json({ error: ADULT_BLOCK_MESSAGE }, { status: 403 });
+    }
     await assertSafeUrl(body.url);
     const extractedText = await extractWebSourceText(body);
     if (
@@ -88,7 +101,6 @@ export async function POST(req: Request) {
       await supabase.from("study_site_events").insert({
         visitor_key: user.id,
         user_id: user.id,
-        user_email: user.email ?? null,
         event_type: "source_import",
         page: `/dashboard/workspace/${body.sessionId}`,
         feature: body.source ?? "web",

@@ -71,6 +71,7 @@ import { Button } from "@/components/ui/Button";
 import { CHAT_MODELS, normalizeModelChoice, type ChatModelChoice } from "@/lib/ai/models";
 import { StudioComposer } from "@/components/dashboard/studio/StudioComposer";
 import { StudioGenerationQueue } from "@/components/dashboard/studio/StudioGenerationQueue";
+import { QuotaExhaustedNotice } from "@/components/dashboard/QuotaExhaustedNotice";
 import { useStudioGenerationJobs } from "@/hooks/studio/useStudioGenerationJobs";
 import type { GenerationJob } from "@/lib/generation-jobs/jobs";
 import { buildSelectedContextBlock, clampSelectedText, type SelectedTextContext } from "@/lib/studio/composer";
@@ -92,7 +93,7 @@ import {
   type WebSearchMode
 } from "@/lib/ai/research-intent";
 import { defaultExamGeneratorWeeklyLimit, defaultFreePreviewDailyLimit } from "@/lib/ai/preview";
-import { defaultUserPreferences } from "@/lib/preferences/defaults";
+import { defaultUserPreferences, type UserPreferences } from "@/lib/preferences/defaults";
 import { recordLearningActivity } from "@/lib/learning/client";
 import { buildStudyContext } from "@/lib/ai/source-context";
 import { onboardingSummary, type OnboardingRecord } from "@/lib/onboarding-profile";
@@ -231,13 +232,15 @@ export function StudyWorkspace({
   initialSessionId,
   initialFiles,
   siteSettings,
-  onboarding
+  onboarding,
+  userPreferences
 }: {
   sessions: Session[];
   initialSessionId: string | null;
   initialFiles: FileItem[];
   siteSettings?: SiteSettings;
   onboarding?: OnboardingRecord | null;
+  userPreferences?: UserPreferences;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -340,6 +343,12 @@ export function StudyWorkspace({
   const [spotifyConnected, setSpotifyConnected] = useState(false);
   const [statusNote, setStatusNote] = useState("");
   const [toolUsage, setToolUsage] = useState<{ used: number; limit: number }>({ used: 0, limit: defaultFreePreviewDailyLimit });
+  const [quotaExhausted, setQuotaExhausted] = useState<{
+    code: "user_daily_exhausted" | "user_monthly_exhausted" | "global_budget_exhausted" | "rate_limit";
+    usedTokens?: number;
+    allowance?: number;
+    resetAt?: string | null;
+  } | null>(null);
   const [revealedQuiz, setRevealedQuiz] = useState<Record<number, boolean>>({});
   const [selectedQuizOption, setSelectedQuizOption] = useState<Record<number, string>>({});
   const [quizResults, setQuizResults] = useState<Record<number, QuizResult>>({});
@@ -405,15 +414,28 @@ export function StudyWorkspace({
   /** A passage attached to the composer; staged, not auto-submitted. */
   const [selectedContext, setSelectedContext] = useState<SelectedTextContext | null>(null);
   const [showQuizResults, setShowQuizResults] = useState(false);
-  /** Pro / Flash / Auto. Persisted locally; the server resolves it finally. */
-  const [modelChoice, setModelChoice] = useState<ChatModelChoice>("auto");
+  /** Pro / Flash / Auto. Initialized from account preferences, persisted to both localStorage and Supabase. */
+  const [modelChoice, setModelChoice] = useState<ChatModelChoice>(() =>
+    normalizeModelChoice(userPreferences?.aiModelPreference ?? "auto")
+  );
   /** How the tutor should teach: explain, socratic, exam, and so on. */
-  const [learningMode, setLearningMode] = useState<LearningModeId>(DEFAULT_LEARNING_MODE);
+  const [learningMode, setLearningMode] = useState<LearningModeId>(() =>
+    normalizeLearningMode(userPreferences?.aiLearningMode ?? DEFAULT_LEARNING_MODE)
+  );
   /**
    * Whether this question may be looked up, and how thoroughly. Persisted, so a
    * student who prefers notes-only is not silently searched on every reload.
    */
-  const [webSearchMode, setWebSearchMode] = useState<WebSearchMode>("auto");
+  const [webSearchMode, setWebSearchMode] = useState<WebSearchMode>(() => {
+    if (userPreferences?.aiWebResearch === "off" || userPreferences?.aiWebResearch === "when_requested") {
+      return "off";
+    }
+    return "auto";
+  });
+  const includeStudioContext = userPreferences?.aiIncludeStudioContext ?? true;
+  const chatDensity = userPreferences?.chatDensity ?? "comfortable";
+  /** Tracks terminal jobs already synced into toolHistoryBySession & chat cards. */
+  const syncedTerminalJobIdsRef = useRef<Set<string>>(new Set());
   /**
    * Set while the tutor is looking something up. The decision comes from the
    * same pure function the API route uses, so this label can never describe a
@@ -689,26 +711,19 @@ export function StudyWorkspace({
   }, [sessions]);
 
   /*
-   * Model preference. Restored before the first send so the picker never shows
-   * a stale choice, and written straight through so a reload keeps it.
+   * Model preference. Uses server account preferences as the source of truth;
+   * localStorage acts as fallback for signed-out/offline previews.
    */
   useEffect(() => {
+    if (userPreferences?.aiModelPreference) return;
     try {
       const stored = localStorage.getItem(modelChoiceStorageKey);
       if (stored) setModelChoice(normalizeModelChoice(stored));
     } catch {
       // Storage unavailable — Auto is a safe default.
     }
-  }, []);
+  }, [userPreferences?.aiModelPreference]);
 
-  /**
-   * Change the tutor's model and remember it.
-   *
-   * Written through immediately rather than in an effect, so the next request
-   * can never be built from a stale value. localStorage is the fallback because
-   * it works for signed-out previews too; a failure here only costs
-   * persistence, never the choice itself.
-   */
   const changeModelChoice = useCallback((next: ChatModelChoice) => {
     const normalized = normalizeModelChoice(next);
     setModelChoice(normalized);
@@ -717,17 +732,23 @@ export function StudyWorkspace({
     } catch {
       // Storage unavailable — the choice still applies to this session.
     }
+    void fetch("/api/preferences", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ aiModelPreference: normalized })
+    }).catch(() => {});
   }, []);
 
-  /** Restore the tutor mode before the first send, then remember every change. */
+  /** Restore the tutor mode from localStorage only when no account preference exists. */
   useEffect(() => {
+    if (userPreferences?.aiLearningMode) return;
     try {
       const stored = localStorage.getItem(learningModeStorageKey);
       if (stored) setLearningMode(normalizeLearningMode(stored));
     } catch {
       // Storage unavailable — Explain is a safe default.
     }
-  }, []);
+  }, [userPreferences?.aiLearningMode]);
 
   const changeLearningMode = useCallback((next: LearningModeId) => {
     const normalized = normalizeLearningMode(next);
@@ -737,17 +758,24 @@ export function StudyWorkspace({
     } catch {
       // Storage unavailable — the mode still applies to this session.
     }
+    const prefValue = normalized === "steps" ? "step_by_step" : normalized;
+    void fetch("/api/preferences", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ aiLearningMode: prefValue })
+    }).catch(() => {});
   }, []);
 
-  /** Restore the web-search choice, then remember every change. */
+  /** Restore the web-search choice from localStorage only when no account preference exists. */
   useEffect(() => {
+    if (userPreferences?.aiWebResearch) return;
     try {
       const stored = localStorage.getItem(webSearchModeStorageKey);
       if (stored) setWebSearchMode(normalizeWebSearchMode(stored));
     } catch {
       // Storage unavailable — Auto is the conservative default.
     }
-  }, []);
+  }, [userPreferences?.aiWebResearch]);
 
   const changeWebSearchMode = useCallback((next: WebSearchMode) => {
     const normalized = normalizeWebSearchMode(next);
@@ -757,6 +785,12 @@ export function StudyWorkspace({
     } catch {
       // Storage unavailable — the choice still applies to this session.
     }
+    const prefValue = normalized === "off" ? "off" : "auto";
+    void fetch("/api/preferences", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ aiWebResearch: prefValue })
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -1640,94 +1674,6 @@ export function StudyWorkspace({
       .join(" ");
   }, []);
 
-  const shouldDescribeVisibleWorkspace = useCallback((question: string) => {
-    const lower = question.toLowerCase();
-    return /\b(this|these|that|here|screen|visible|shown|looking at|look at|current (?:tab|page|note|file|workspace)|open (?:tab|page|note|file)|above|diagram|image|table|chart|graph)\b/.test(lower);
-  }, []);
-
-  const captureWorkspaceImage = useCallback(async () => {
-    const element = workspaceScrollRef.current;
-    if (!element || typeof window === "undefined") return "";
-
-    const rect = element.getBoundingClientRect();
-    const width = Math.max(1, Math.floor(rect.width));
-    const height = Math.max(1, Math.floor(rect.height));
-    const maxDimension = 1400;
-    const scale = Math.min(1, maxDimension / Math.max(width, height));
-    const cloned = element.cloneNode(true) as HTMLElement;
-
-    cloned.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
-    cloned.style.width = `${width}px`;
-    cloned.style.height = `${height}px`;
-    cloned.style.overflow = "hidden";
-    cloned.style.transform = `translate(${-element.scrollLeft}px, ${-element.scrollTop}px)`;
-    cloned.style.transformOrigin = "top left";
-
-    const cssText = Array.from(document.styleSheets)
-      .map((sheet) => {
-        try {
-          return Array.from(sheet.cssRules).map((rule) => rule.cssText).join("\n");
-        } catch {
-          return "";
-        }
-      })
-      .filter(Boolean)
-      .join("\n");
-
-    if (cssText) {
-      const style = document.createElement("style");
-      style.textContent = cssText;
-      cloned.prepend(style);
-    }
-
-    const serialized = new XMLSerializer().serializeToString(cloned);
-    const svg = `
-      <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
-        <foreignObject width="100%" height="100%">${serialized}</foreignObject>
-      </svg>`;
-    const svgUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
-
-    try {
-      const image = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = () => reject(new Error("Unable to render workspace screenshot."));
-        img.src = svgUrl;
-      });
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.floor(width * scale));
-      canvas.height = Math.max(1, Math.floor(height * scale));
-      const context = canvas.getContext("2d");
-      if (!context) return "";
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      return canvas.toDataURL("image/png", 0.82);
-    } catch (error) {
-      console.warn("workspace_screenshot_capture_failed", error);
-      return "";
-    } finally {
-      URL.revokeObjectURL(svgUrl);
-    }
-  }, []);
-
-  const requestVisibleWorkspaceDescription = useCallback(async (question: string) => {
-    const imageDataUrl = await captureWorkspaceImage();
-    if (!imageDataUrl) return "";
-
-    const response = await fetch("/api/ai/screen-context", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ input: { question, imageDataUrl } })
-    });
-
-    if (!response.ok) {
-      const json = await readJsonResponse(response);
-      throw new Error(normalizeErrorMessage(json.error, `Screen context failed: ${response.status}`));
-    }
-
-    const json = await readJsonResponse(response);
-    return sanitizeDisplayText(json.description, "");
-  }, [captureWorkspaceImage]);
-
   const buildScreenContext = useCallback(() => {
     const openResultLabel = output
       ? `${actionButtons.find((item) => item.key === activeAction)?.label || activeAction}: ${clipText(
@@ -2110,7 +2056,7 @@ export function StudyWorkspace({
     }, 1000);
 
     return () => window.clearInterval(intervalId);
-  }, [breakEveryMinutes, breakMinutes, playSoftPing, timerMinutes, timerMode, timerRemaining, timerRunning]);
+  }, [activeSessionId, breakEveryMinutes, breakMinutes, playSoftPing, timerMinutes, timerMode, timerRemaining, timerRunning]);
 
   useEffect(() => {
     const syncDesktopLayout = () => {
@@ -2372,7 +2318,7 @@ export function StudyWorkspace({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [activeAction, shiftToolCard, toolCardIndex, toolModalOpen, toolModalView, updateMetrics]);
+  }, [activeAction, activeSessionId, shiftToolCard, toolCardIndex, toolModalOpen, toolModalView, updateMetrics]);
 
   const refreshStudios = async () => {
     setStudioBrowserRefreshing(true);
@@ -2589,12 +2535,17 @@ export function StudyWorkspace({
       let nextFiles = filesBySession[sessionId] ?? [];
       if (outcome.files.length) nextFiles = outcome.files as FileItem[];
 
-      if (!nextFiles.length) {
-        const refreshResponse = await fetch(`/api/sessions?sessionId=${sessionId}`);
+      // Always refresh from the server after extraction finishes so freshly
+      // uploaded files immediately have their real `extracted_text` and status
+      // in client state rather than staying stale "".
+      try {
+        const refreshResponse = await fetch(`/api/sessions?sessionId=${sessionId}`, { cache: "no-store" });
         const refreshJson = await readJsonResponse(refreshResponse);
         if (refreshResponse.ok && Array.isArray(refreshJson.files)) {
           nextFiles = refreshJson.files as FileItem[];
         }
+      } catch {
+        // Keep outcome.files fallback if refresh fails.
       }
       if (nextFiles.length) {
         setFilesBySession((current) => ({ ...current, [sessionId]: nextFiles }));
@@ -2684,8 +2635,48 @@ export function StudyWorkspace({
     await runUploadBatch(entries, sessionId);
   };
 
-  /** Retry one failed (or needs-attention) file without picking it again. */
+  /** Retry one failed (or needs-attention) file without duplicating stored rows. */
   const retryUploadFile = async (key: string) => {
+    const existingResult = fileProgressResults.find((r) => r.key === key);
+    const existingFileId =
+      existingResult?.file && typeof existingResult.file.id === "string"
+        ? existingResult.file.id
+        : null;
+    if (existingResult?.status === "attention" && existingFileId) {
+      setFileProgressItems((current) =>
+        current.map((item) => (item.key === key ? { ...item, stage: "Extracting text", progress: 70 } : item))
+      );
+      try {
+        const res = await fetch(`/api/files/${existingFileId}/extract`, { method: "POST" });
+        const json = await readJsonResponse(res);
+        if (res.ok && (json.status === "ready" || json.status === "partial")) {
+          const sessionId = activeSessionId;
+          if (sessionId) {
+            const refreshResponse = await fetch(`/api/sessions?sessionId=${sessionId}`, { cache: "no-store" });
+            const refreshJson = await readJsonResponse(refreshResponse);
+            if (refreshResponse.ok && Array.isArray(refreshJson.files)) {
+              setFilesBySession((current) => ({ ...current, [sessionId]: refreshJson.files as FileItem[] }));
+            }
+          }
+          setFileProgressResults((current) =>
+            current.map((r) => (r.key === key ? { ...r, status: "completed", error: undefined } : r))
+          );
+          setFileProgressItems((current) =>
+            current.map((item) => (item.key === key ? { ...item, stage: "Ready", progress: 100 } : item))
+          );
+          return;
+        }
+        setFileProgressResults((current) =>
+          current.map((r) =>
+            r.key === key ? { ...r, error: normalizeErrorMessage(json.error, "Extraction failed.") } : r
+          )
+        );
+      } catch {
+        setStatusNote("Could not retry extraction right now.");
+      }
+      return;
+    }
+
     const file = uploadFilesByKeyRef.current.get(key);
     if (!file) return;
     const sessionId = await ensureActiveSession();
@@ -2749,11 +2740,14 @@ export function StudyWorkspace({
     }
   };
 
-  const searchWorkspaceSources = async () => {
-    const query = workspaceSearchQuery.trim();
+  const searchWorkspaceSources = async (overrideQuery?: string) => {
+    const query = (typeof overrideQuery === "string" ? overrideQuery : workspaceSearchQuery).trim();
     if (!query) {
       setWorkspaceSearchError("Type a topic, question, or URL to search inside the studio.");
       return;
+    }
+    if (typeof overrideQuery === "string") {
+      setWorkspaceSearchQuery(query);
     }
 
     setWorkspaceSearchLoading(true);
@@ -3132,6 +3126,20 @@ export function StudyWorkspace({
       });
       const json = await readJsonResponse(response);
       if (!response.ok) {
+        if (
+          response.status === 429 &&
+          (json?.code === "user_daily_exhausted" ||
+            json?.code === "user_monthly_exhausted" ||
+            json?.code === "global_budget_exhausted" ||
+            json?.code === "rate_limit")
+        ) {
+          setQuotaExhausted({
+            code: json.code,
+            usedTokens: typeof json.usedTokens === "number" ? json.usedTokens : typeof json.usage?.usedToday === "number" ? json.usage.usedToday : undefined,
+            allowance: typeof json.allowance === "number" ? json.allowance : typeof json.usage?.dailyAllowance === "number" ? json.usage.dailyAllowance : undefined,
+            resetAt: typeof json.resetAt === "string" ? json.resetAt : typeof json.usage?.resetAt === "string" ? json.usage.resetAt : null
+          });
+        }
         // When response.ok is false but json.error is empty, the platform
         // likely killed the function before it sent its own error JSON.
         // This normally means the AI took longer than the platform timeout.
@@ -3437,14 +3445,22 @@ export function StudyWorkspace({
         { role: "user", content: question },
         {
           role: "ai",
+          completedAt: Date.now(),
           content: job
-            ? `Generating your ${actionLabel.toLowerCase()} in the background. You can close this panel and keep studying — it will appear under Generation activity when it's ready.`
+            ? `\`\`\`tool_result\n${JSON.stringify({
+                jobId: job.id,
+                action: requestedTool,
+                title: actionLabel,
+                status: "running",
+                summary:
+                  "Generating inside Studio Workspace. You can close this panel or keep studying — click below once it finishes."
+              })}\n\`\`\``
             : `I couldn't start that ${actionLabel.toLowerCase()} right now. Please try again.`
         }
       ]);
 
       if (job) {
-        autoSwitchTab("tools");
+        setWorkspaceTab("home");
         return true;
       }
 
@@ -3475,51 +3491,23 @@ export function StudyWorkspace({
       .filter(Boolean)
       .join("\n\n");
     const baseScreenContext = buildScreenContext();
-    let visualScreenContext = "";
-
-    if (shouldDescribeVisibleWorkspace(question)) {
-      setStatusNote("Reading the visible workspace for context…");
-      try {
-        visualScreenContext = await requestVisibleWorkspaceDescription(question);
-      } catch (error) {
-        console.warn("workspace_screen_context_failed", error);
-      }
-    }
-
-    const screenContext = [
-      baseScreenContext,
-      visualScreenContext ? `Visual description of the visible workspace:
-${visualScreenContext}` : ""
+    // Privacy: never silently capture a DOM screenshot on generic words like "this" or "that".
+    // Only send explicit text screen context when the student enables studio context.
+    const screenContext = baseScreenContext;
+    // Keep `message` as the student's clean question so web research,
+    // source chunk retrieval, and Auto model routing operate on what the
+    // student actually asked (instead of profile/history wrapper boilerplate).
+    const enrichedScreenContext = [
+      currentSession?.title ? `Current studio: ${currentSession.title}` : "",
+      studentProfile ? `Student profile:\n${studentProfile}` : "",
+      studyProfile ? `How this student has been working so far:\n${studyProfile}` : "",
+      smallTalk
+        ? "Note: This is casual small talk. Reply warmly in 1-2 short sentences without blocks."
+        : "",
+      screenContext
     ]
       .filter(Boolean)
       .join("\n\n");
-    const enrichedPrompt = historySnapshot.length
-      ? [
-          currentSession?.title ? `Current studio: ${currentSession.title}` : "",
-          studentProfile ? `Student profile:\n${studentProfile}` : "",
-          studyProfile ? `How this student has been working so far:\n${studyProfile}` : "",
-          "Conversation so far:",
-          ...historySnapshot.map(
-            (message) => `${message.role === "user" ? "User" : "Assistant"}: ${clipText(message.content.replace(/\n+/g, " "), 420)}`
-          ),
-          "",
-          `Latest user question: ${question}`,
-          "",
-          "Answer the latest user question directly and only add extra study help after the answer. If this is quiz/exam/practice-question help, guide with hints and method first without revealing the final answer unless the user explicitly asks for the final answer. If the user asks to be quizzed in chat, ask one mini question and wait."
-        ]
-          .filter(Boolean)
-          .join("\n")
-      : [
-          currentSession?.title ? `Current studio: ${currentSession.title}` : "",
-          studentProfile ? `Student profile:\n${studentProfile}` : "",
-          studyProfile ? `How this student has been working so far:\n${studyProfile}` : "",
-          `Latest user question: ${question}`,
-          smallTalk
-            ? "Reply warmly in 1-2 short sentences, then invite the student to share what they are revising."
-            : "Answer the question directly, use only the uploaded sources, and finish with one small next step. If this is quiz/exam/practice-question help, guide with hints and method first without revealing the final answer unless the user explicitly asks for the final answer. If the user asks to be quizzed in chat, ask one mini question and wait."
-        ]
-          .filter(Boolean)
-          .join("\n\n");
 
     setMessages((current) => [...current, { role: "user", content: question }]);
 
@@ -3554,10 +3542,11 @@ ${visualScreenContext}` : ""
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           input: {
-            message: enrichedPrompt,
+            message: question,
             history: providerHistory,
-            context: chatContext,
-            screenContext,
+            context: includeStudioContext ? chatContext : "",
+            includeStudioContext,
+            screenContext: enrichedScreenContext,
             mode: "chat",
             modelChoice,
             learningMode,
@@ -3569,12 +3558,30 @@ ${visualScreenContext}` : ""
 
       if (!streamResponse.ok) {
         const json = await readJsonResponse(streamResponse);
+        if (
+          streamResponse.status === 429 &&
+          (json?.code === "user_daily_exhausted" ||
+            json?.code === "user_monthly_exhausted" ||
+            json?.code === "global_budget_exhausted" ||
+            json?.code === "rate_limit")
+        ) {
+          setQuotaExhausted({
+            code: json.code,
+            usedTokens: typeof json.usedTokens === "number" ? json.usedTokens : typeof json.usage?.usedToday === "number" ? json.usage.usedToday : undefined,
+            allowance: typeof json.allowance === "number" ? json.allowance : typeof json.usage?.dailyAllowance === "number" ? json.usage.dailyAllowance : undefined,
+            resetAt: typeof json.resetAt === "string" ? json.resetAt : typeof json.usage?.resetAt === "string" ? json.usage.resetAt : null
+          });
+          setMessages((current) => current.slice(0, -1));
+          setChat(question);
+          return false;
+        }
         const errorMessage = normalizeErrorMessage(
           json.error,
           `Stream request failed: ${streamResponse.status}`
         );
         throw new Error(errorMessage);
       }
+      setQuotaExhausted(null);
 
       const reader = streamResponse.body?.getReader();
       if (!reader) {
@@ -3680,7 +3687,7 @@ ${visualScreenContext}` : ""
       setScreenAwarePulse(false);
     }
     return true;
-  }, [activeSessionId, applyCanvasAssist, autoSwitchTab, buildScreenContext, chatLoading, createGenerationJob, currentMetrics, currentSession?.title, executeWorkspaceNavigation, learningMode, loading, messages, modelChoice, onboarding, reportError, requestVisibleWorkspaceDescription, runAI, shouldDescribeVisibleWorkspace, sourceEnabledCount, sourceEnabledFiles, startStudyTimer, timerMinutes, webSearchMode]);
+  }, [activeSessionId, applyCanvasAssist, autoSwitchTab, buildScreenContext, chatLoading, createGenerationJob, currentMetrics, currentSession?.title, executeWorkspaceNavigation, includeStudioContext, learningMode, loading, messages, modelChoice, onboarding, reportError, runAI, sourceEnabledCount, sourceEnabledFiles, startStudyTimer, timerMinutes, webSearchMode]);
 
   const sendChat = async () => {
     const question = chat.trim();
@@ -3867,6 +3874,66 @@ ${visualScreenContext}` : ""
       setToolModalView("setup");
     }
   };
+
+  // Keep Studio Workspace "Recent outputs" and any inline chat `tool_result`
+  // cards live-synced as background generation jobs finish or fail.
+  useEffect(() => {
+    if (!activeSessionId || !generationJobs.jobs.length) return;
+    const newlyTerminal = generationJobs.jobs.filter(
+      (job) =>
+        (job.status === "completed" || job.status === "failed") &&
+        !syncedTerminalJobIdsRef.current.has(`${job.id}:${job.status}`)
+    );
+    if (!newlyTerminal.length) return;
+
+    newlyTerminal.forEach((job) => {
+      syncedTerminalJobIdsRef.current.add(`${job.id}:${job.status}`);
+    });
+
+    setMessages((current) => {
+      let changed = false;
+      const next = current.map((msg) => {
+        if (msg.role !== "ai" || !msg.content.includes("```tool_result")) return msg;
+        let msgChanged = false;
+        const updated = msg.content.replace(/```tool_result\s*\n([\s\S]*?)\n```/g, (full, rawJson) => {
+          try {
+            const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+            const matched = newlyTerminal.find((job) => job.id === parsed.jobId);
+            if (!matched) return full;
+            changed = true;
+            msgChanged = true;
+            return `\`\`\`tool_result\n${JSON.stringify({
+              ...parsed,
+              status: matched.status,
+              resultId: matched.resultId ?? parsed.resultId,
+              summary:
+                matched.status === "completed"
+                  ? "Saved to Studio Workspace — click below to open."
+                  : matched.errorMessage || "Generation failed — retry from Studio Workspace."
+            })}\n\`\`\``;
+          } catch {
+            return full;
+          }
+        });
+        return msgChanged ? { ...msg, content: updated } : msg;
+      });
+      return changed ? next : current;
+    });
+
+    if (newlyTerminal.some((job) => job.status === "completed" && job.resultId)) {
+      void fetch(`/api/tool-results?sessionId=${activeSessionId}`, { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((json) => {
+          if (json && Array.isArray(json.results)) {
+            setToolHistoryBySession((current) => ({
+              ...current,
+              [activeSessionId]: json.results as ToolHistoryItem[]
+            }));
+          }
+        })
+        .catch(() => {});
+    }
+  }, [activeSessionId, generationJobs.jobs]);
 
   const openGenerationResult = useCallback(
     async (job: GenerationJob) => {
@@ -4185,12 +4252,16 @@ ${visualScreenContext}` : ""
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
-                  const input = browseUrlInputs[workspaceItem.id] || workspaceItem.url || "";
-                  let normalizedUrl = input.trim();
-                  if (normalizedUrl && !/^https?:\/\//i.test(normalizedUrl)) {
-                    normalizedUrl = `https://${normalizedUrl}`;
+                  const input = (browseUrlInputs[workspaceItem.id] || workspaceItem.url || "").trim();
+                  if (!input) return;
+                  const looksLikeUrl =
+                    /^https?:\/\//i.test(input) ||
+                    (!/\s/.test(input) && /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(input));
+                  if (!looksLikeUrl) {
+                    void searchWorkspaceSources(input);
+                    return;
                   }
-                  if (!normalizedUrl) return;
+                  const normalizedUrl = /^https?:\/\//i.test(input) ? input : `https://${input}`;
                   const stack = browseHistory[workspaceItem.id] || [workspaceItem.url || ""];
                   const idx = (browseHistoryIndex[workspaceItem.id] ?? 0) + 1;
                   const newStack = [...stack.slice(0, idx), normalizedUrl];
@@ -4207,7 +4278,7 @@ ${visualScreenContext}` : ""
                     setBrowseUrlInputs((cur) => ({ ...cur, [workspaceItem.id]: event.target.value }))
                   }
                   className="min-w-0 flex-1 bg-transparent text-xs outline-none"
-                  placeholder="Enter a URL..."
+                  placeholder="Search the web or enter a URL..."
                 />
                 <button
                   type="submit"
@@ -5654,7 +5725,7 @@ ${visualScreenContext}` : ""
                             placeholder="Search DuckDuckGo or paste a URL..."
                             className="w-full bg-transparent text-sm outline-none"
                           />
-                          <Button onClick={searchWorkspaceSources} size="sm" disabled={workspaceSearchLoading}>
+                          <Button onClick={() => void searchWorkspaceSources()} size="sm" disabled={workspaceSearchLoading}>
                             {workspaceSearchLoading ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
                             Search
                           </Button>
@@ -5694,6 +5765,13 @@ ${visualScreenContext}` : ""
                         ))}
                       </div>
                     </div>
+
+                    <StudioGenerationQueue
+                      jobs={generationJobs.jobs}
+                      onOpenResult={(job) => void openGenerationResult(job)}
+                      onRetry={(jobId) => void retryGenerationJob(jobId)}
+                      onCancel={(jobId) => void cancelGenerationJob(jobId)}
+                    />
 
                     <div className="rounded-[26px] bg-white/8 p-4">
                       <div className="mb-3 flex items-center justify-between gap-3">
@@ -5991,7 +6069,9 @@ ${visualScreenContext}` : ""
           <div className="relative mt-4">
             <div
               ref={chatViewportRef}
-              className={`hide-scrollbar space-y-3 overflow-auto rounded-[26px] bg-[rgba(12,18,34,0.12)] p-3 sm:p-4 ${
+              className={`hide-scrollbar overflow-auto rounded-[26px] bg-[rgba(12,18,34,0.12)] p-3 sm:p-4 ${
+                chatDensity === "compact" ? "space-y-3 text-[13px]" : "space-y-5"
+              } ${
                 chatFullscreen || workspaceExpanded
                   ? "min-h-[calc(100svh-10rem)] max-h-[calc(100svh-10rem)] md:min-h-[calc(100vh-12rem)] md:max-h-[calc(100vh-12rem)]"
                   : "min-h-[42svh] max-h-[56svh] md:min-h-[34rem] md:max-h-[calc(100vh-18rem)]"
@@ -6077,11 +6157,54 @@ ${visualScreenContext}` : ""
                             : question
                         )
                       }
-                      onAskFollowUp={(text) => void submitChatQuestion(text)}
+                      onAskFollowUp={(text) => {
+                        if (text === "__view_generation_queue__") {
+                          setWorkspaceTab("home");
+                          return;
+                        }
+                        if (text.startsWith("__retry_generation_job__:")) {
+                          const jobId = text.slice("__retry_generation_job__:".length).trim();
+                          if (jobId) void retryGenerationJob(jobId);
+                          return;
+                        }
+                        if (text.startsWith("__open_tool_result__:")) {
+                          try {
+                            const payload = JSON.parse(text.slice("__open_tool_result__:".length)) as {
+                              jobId?: string;
+                              resultId?: string;
+                            };
+                            const matched =
+                              generationJobs.jobs.find((j) => j.id === payload.jobId) ??
+                              (payload.resultId
+                                ? ({ resultId: payload.resultId } as GenerationJob)
+                                : null);
+                            if (matched?.resultId) {
+                              void openGenerationResult(matched);
+                            } else {
+                              setWorkspaceTab("home");
+                            }
+                          } catch {
+                            setWorkspaceTab("home");
+                          }
+                          return;
+                        }
+                        void submitChatQuestion(text);
+                      }}
                     />
                   );
                 })
               )}
+              {quotaExhausted ? (
+                <div className="mb-3">
+                  <QuotaExhaustedNotice
+                    code={quotaExhausted.code}
+                    usedTokens={quotaExhausted.usedTokens}
+                    allowance={quotaExhausted.allowance}
+                    resetAt={quotaExhausted.resetAt}
+                    onDismiss={() => setQuotaExhausted(null)}
+                  />
+                </div>
+              ) : null}
               {chatLoading ? (
                 <div className="rounded-[24px] bg-white/16 px-4 py-3 text-sm">
                   <div className="flex items-center gap-2">
@@ -6109,15 +6232,6 @@ ${visualScreenContext}` : ""
                 <ChevronDown className="h-5 w-5" />
               </button>
             )}
-          </div>
-
-          <div className="mt-3">
-            <StudioGenerationQueue
-              jobs={generationJobs.jobs}
-              onOpenResult={(job) => void openGenerationResult(job)}
-              onRetry={(jobId) => void retryGenerationJob(jobId)}
-              onCancel={(jobId) => void cancelGenerationJob(jobId)}
-            />
           </div>
 
           <div className="mt-3">

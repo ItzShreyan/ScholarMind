@@ -17,7 +17,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { inferFileMimeType, isImageDocument } from "@/lib/documents/formats";
 import { extractBufferContent } from "@/lib/documents/parser";
 
-export type ExtractionStatus = "pending" | "processing" | "ready" | "failed";
+export type ExtractionStatus = "pending" | "processing" | "ready" | "partial" | "failed";
 
 /** Text stored for image sources — vision providers read the original bytes. */
 export const IMAGE_SOURCE_TEXT = "[Image source available for visual analysis.]";
@@ -43,6 +43,9 @@ export type ExtractionOutcome = {
   fileId: string;
   status: ExtractionStatus;
   error?: string;
+  warnings?: string[];
+  extracted_text?: string;
+  page_count?: number;
 };
 
 /**
@@ -110,7 +113,7 @@ async function claimFileExtraction(
 async function extractRowText(
   supabase: SupabaseClient,
   row: ExtractionRow
-): Promise<{ text: string; readable: boolean; rejectionReason?: string }> {
+): Promise<import("@/lib/documents/parser").ExtractionResult> {
   const mimeType = inferFileMimeType(row.file_name, row.file_type || undefined);
 
   if (isImageDocument(row.file_name, mimeType)) {
@@ -165,17 +168,40 @@ export async function extractStoredFile({
     const result = await withTimeout(extractRowText(supabase, claimed), EXTRACTION_TIMEOUT_MS);
 
     if (result.readable && result.text.trim()) {
-      const { error } = await supabase
+      const sanitizedText = sanitizeExtractedText(result.text);
+      const nextStatus: ExtractionStatus = result.partial ? "partial" : "ready";
+      const fullUpdate: Record<string, unknown> = {
+        extracted_text: sanitizedText,
+        extraction_status: nextStatus,
+        extraction_error: null,
+        extraction_warnings: result.warnings ?? [],
+        page_count: typeof result.pageCount === "number" ? result.pageCount : null
+      };
+      let { error } = await supabase
         .from("study_files")
-        .update({
-          extracted_text: sanitizeExtractedText(result.text),
-          extraction_status: "ready",
-          extraction_error: null
-        })
+        .update(fullUpdate)
         .eq("id", fileId)
         .eq("user_id", userId);
+      if (error && /column|constraint|check|schema cache/i.test(error.message)) {
+        const fallbackRes = await supabase
+          .from("study_files")
+          .update({
+            extracted_text: sanitizedText,
+            extraction_status: "ready",
+            extraction_error: null
+          })
+          .eq("id", fileId)
+          .eq("user_id", userId);
+        error = fallbackRes.error;
+      }
       if (error) throw error;
-      return { fileId, status: "ready" };
+      return {
+        fileId,
+        status: nextStatus,
+        warnings: result.warnings,
+        extracted_text: sanitizedText,
+        page_count: result.pageCount
+      };
     }
 
     const message = result.rejectionReason || EXTRACTION_FAILED_MESSAGE;

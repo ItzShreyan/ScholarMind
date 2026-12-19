@@ -98,6 +98,9 @@ async function fetchPage(initialUrl: URL, signal: AbortSignal): Promise<{ respon
   let currentUrl = initialUrl;
 
   for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount += 1) {
+    if (isAdultUrl(currentUrl.href)) {
+      throw new Error(ADULT_BLOCK_MESSAGE);
+    }
     await assertSafeTarget(currentUrl);
     await assertSafeUrl(currentUrl.href);
     let response: Response | null = null;
@@ -234,6 +237,8 @@ function prepareDocument(html: string, pageUrl: string) {
 }
 
 import { assertSafeUrl } from "@/lib/security/ssrf-guard";
+import { ADULT_BLOCK_MESSAGE, isAdultHtmlContent, isAdultUrl } from "@/lib/sources/adult-filter";
+import { getSiteSettings } from "@/lib/site-settings";
 import { createClient } from "@/lib/supabase/server";
 
 export async function GET(req: Request) {
@@ -242,6 +247,14 @@ export async function GET(req: Request) {
   
   if (!user) {
     return new Response('Unauthorized', { status: 401 });
+  }
+
+  const siteSettings = await getSiteSettings(supabase);
+  if (!siteSettings.featureFlags.webSearch) {
+    return makeHtmlResponse(
+      `<div style="font-family:sans-serif;text-align:center;padding:2.5em;"><h2>Browser paused</h2><p>Web browsing is temporarily paused by the site owner.</p></div>`,
+      403
+    );
   }
 
   const url = new URL(req.url).searchParams.get("url");
@@ -376,6 +389,12 @@ export async function GET(req: Request) {
     }
 
     const html = await page.response.text();
+    if (isAdultHtmlContent(html)) {
+      return makeHtmlResponse(
+        `<div style="font-family:sans-serif;text-align:center;padding:2.5em;max-width:460px;margin:0 auto;"><h2>Content filtered</h2><p>${escapeHtml(ADULT_BLOCK_MESSAGE)}</p></div>`,
+        403
+      );
+    }
     const pageUrl = page.pageUrl.href;
     return new Response(prepareDocument(html, pageUrl), {
       status: page.response.status,

@@ -4,20 +4,34 @@ function normalizeWhitespace(text: string) {
 
 export async function recognizeImageBuffer(buffer: Buffer) {
   const tesseract = await import("tesseract.js");
-  const recognize =
-    tesseract.default && typeof tesseract.default.recognize === "function"
-      ? tesseract.default.recognize.bind(tesseract.default)
-      : (tesseract as { recognize?: (image: Buffer, language: string, options?: { logger?: () => void }) => Promise<{ data?: { text?: string } }> }).recognize;
+  const createWorker =
+    tesseract.createWorker ??
+    (tesseract.default && typeof tesseract.default.createWorker === "function"
+      ? tesseract.default.createWorker.bind(tesseract.default)
+      : undefined);
 
-  if (!recognize) {
-    throw new Error("OCR is not available right now.");
+  if (createWorker) {
+    let workerError: unknown = null;
+    const worker = await createWorker("eng", 1, {
+      logger: () => undefined,
+      errorHandler: (err: unknown) => {
+        workerError = err;
+      }
+    });
+    try {
+      const result = await worker.recognize(buffer);
+      if (workerError) {
+        return "";
+      }
+      return normalizeWhitespace(result?.data?.text || "");
+    } catch {
+      return "";
+    } finally {
+      await worker.terminate().catch(() => undefined);
+    }
   }
 
-  const result = await recognize(buffer, "eng", {
-    logger: () => undefined
-  });
-
-  return normalizeWhitespace(result?.data?.text || "");
+  return "";
 }
 
 export async function extractPdfDocumentByOcr(_buffer: Buffer, _pageLimit?: number) {

@@ -3,15 +3,20 @@ import { normalizeAIText, normalizeErrorMessage } from "@/lib/ai/util";
 import { extractStructuredOutputWithReasoning } from "@/lib/ai/strip-reasoning";
 import { getOpenRouterKeys } from "@/lib/ai/openrouter-keys";
 import {
-  formatChatLimitMessage,
-  releaseChatUsage,
-  reserveChatUsage
-} from "@/lib/ai/limits";
+  estimateRequestReservation,
+  estimateUsagePayload,
+  formatTokenExhaustionResponse,
+  reconcileTokenUsage,
+  reserveTokenUsage,
+  type TokenTier
+} from "@/lib/ai/tokens";
+import { prepareStudioSources } from "@/lib/ai/prepared-sources";
+import { getUserPreferences } from "@/lib/db/queries";
+import { buildResponseStyleInstruction } from "@/lib/preferences/defaults";
 import { getSiteSettings } from "@/lib/site-settings";
 import { getSiteUrl } from "@/lib/site-url";
 import { createClient } from "@/lib/supabase/server";
 import { geminiProvider } from "@/lib/ai/providers/gemini";
-import { loadVisionAttachments } from "@/lib/ai/image-attachments";
 import { buildOpenRouterContent } from "@/lib/ai/providers/openrouter-content";
 import {
   CHAT_MODELS,
@@ -64,22 +69,15 @@ type ScholarMindMeta = {
    * actually ran and returned something, so the UI can list real citations
    * rather than implying research that never happened.
    */
-  sources?: WebCitation[];
-  /**
-   * What the research step actually did for this turn. Absent when no search
-   * ran, so the UI can distinguish "found nothing" from "did not look".
-   */
+  sources?: Array<WebCitation & { excerpt?: string }>;
   research?: {
     mode: WebSearchMode;
     depth: "quick" | "deep";
-    /** Queries actually issued, in order. Empty for a quick pass. */
     queries: string[];
-    /** Independent domains that contributed evidence. */
     domains: string[];
-    /** True when part of the pass failed, with the reason. */
     degraded?: string;
-    /** Number of possible conflicts quoted in the brief. */
     conflicts: number;
+    tensions?: Array<{ topic?: string; a?: string; b?: string; sourceA?: string; sourceB?: string }>;
   };
 };
 
@@ -130,88 +128,130 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "No chat message was provided." }, { status: 400 });
     }
 
-    const siteSettings = await getSiteSettings(supabase);
-    const actorKey = user.id;
-    const chatReservation = await reserveChatUsage({
-      supabase,
-      actorKey,
-      userId: user.id,
-      dailyLimit: siteSettings.chatDailyLimit
-    });
+    const requestStartedAt = Date.now();
+    const [siteSettings, userPrefs] = await Promise.all([
+      getSiteSettings(supabase),
+      getUserPreferences(user.id, supabase).catch(() => null)
+    ]);
 
-    if (!chatReservation.allowed) {
-      return NextResponse.json({ error: formatChatLimitMessage(siteSettings.chatDailyLimit) }, { status: 429 });
+    if (!siteSettings.featureFlags.aiChat) {
+      return NextResponse.json(
+        { error: "AI Chat is temporarily paused by the site owner.", code: "feature_disabled" },
+        { status: 503 }
+      );
     }
 
-    const releaseUsage = async () => {
-      await releaseChatUsage({
-        supabase,
-        actorKey,
-        userId: user.id,
-        token: chatReservation.token,
-        persisted: chatReservation.persisted
-      });
-    };
+    const includeStudioContext =
+      typeof input?.includeStudioContext === "boolean"
+        ? input.includeStudioContext
+        : userPrefs?.aiIncludeStudioContext ?? true;
 
-    const context = normalizeAIText(input?.context || "");
+    const clientContext = includeStudioContext ? normalizeAIText(input?.context || "") : "";
     const screenContext = normalizeAIText(input?.screenContext || "");
-    const vision = await loadVisionAttachments(user.id, input?.sessionId);
+
+    const prepared =
+      includeStudioContext && input?.sessionId
+        ? await prepareStudioSources({
+            supabase,
+            userId: user.id,
+            sessionId: input.sessionId,
+            query: message,
+            includeImages: siteSettings.featureFlags.imageAnalysis,
+            maxCharacters: 12000,
+            maxChunks: 12
+          })
+        : {
+            sources: [],
+            contextText: "",
+            imageAttachments: [],
+            warnings: [],
+            readyCount: 0,
+            failedCount: 0,
+            totalCount: 0
+          };
+
+    const context = includeStudioContext ? prepared.contextText || clientContext : "";
+    const vision = {
+      attachments: prepared.imageAttachments,
+      warnings: prepared.warnings
+    };
     const history = normalizeHistory(input?.history || input?.messages);
 
-    /*
-     * The tutor mode shapes how an answer is conducted; it never changes what
-     * counts as evidence. A client sending something unrecognised gets the
-     * default rather than a failed request.
-     */
-    const learningModeId = normalizeLearningMode(input?.learningMode);
+    const learningModeId = normalizeLearningMode(input?.learningMode ?? userPrefs?.aiLearningMode);
     const modeInstruction = learningModeInstruction(learningModeId);
+    const responseStyleInstruction = buildResponseStyleInstruction(userPrefs?.aiResponseStyle ?? []);
 
-    /*
-     * Model selection.
-     *
-     * The client sends the student's Pro/Flash/Auto choice. The server resolves
-     * it authoritatively — Auto is classified on the *latest user question*
-     * only, not the whole enriched prompt, so accumulated context does not
-     * drag every follow-up onto the heavy model.
-     */
-    const choice = normalizeModelChoice(input?.modelChoice);
-    const hasImages = vision.attachments.length > 0;
+    let choice = normalizeModelChoice(input?.modelChoice ?? userPrefs?.aiModelPreference);
+    if (!siteSettings.featureFlags.proModel && choice === "pro") {
+      choice = "flash";
+    }
+    const hasImages = vision.attachments.length > 0 && siteSettings.featureFlags.visionModel;
     const resolved = resolveChatModel(choice, message, hasImages);
+    const effectiveTier = (!siteSettings.featureFlags.proModel && resolved.tier === "pro" ? "flash" : resolved.tier) as TokenTier;
     const models = hasImages
       ? getModelChain("vision")
       : choice === "auto"
-        ? Array.from(new Set([resolved.modelId, ...getModelChain(resolved.tier as "pro" | "flash")]))
+        ? Array.from(new Set([resolved.modelId, ...getModelChain(effectiveTier as "pro" | "flash")]))
         : getModelChain(choice);
 
-    /*
-     * Live web research.
-     *
-     * The tutor is grounded in the uploaded material, but a question about
-     * something recent — or any real question in a studio that has no sources
-     * yet — cannot be answered honestly from the model's memory alone.
-     *
-     * What runs is decided by `planWebResearch`, a pure dependency-free
-     * function the chat UI imports too, so the stage the student sees is
-     * produced by exactly the same decision that runs here. The student can
-     * override it from the composer; the server still validates the mode.
-     *
-     * Deep mode is a genuinely different pass: several queries, merged and
-     * cross-checked evidence, and quoted conflicts. It is bounded by its own
-     * deadline so an ordinary question stays fast unless deep was asked for.
-     * Failure or timeout is never an error: the answer simply proceeds without
-     * web evidence, and the meta says what actually happened.
-     */
-    // Research mode is an explicit request for sources: when the student
-    // chose it but left web search on Auto, a quick search runs.
-    const rawWebSearchMode: WebSearchMode = normalizeWebSearchMode(input?.webSearchMode);
-    const webSearchMode: WebSearchMode =
-      rawWebSearchMode === "auto" && learningModeId === "research" ? "on" : rawWebSearchMode;
+    const tokenReservation = await reserveTokenUsage(supabase, {
+      userId: user.id,
+      requestType: hasImages ? "vision" : "chat",
+      feature: "chat",
+      tier: effectiveTier,
+      reservedTokens: estimateRequestReservation({
+        promptText: `${message}\n${history.map((h) => h.content).join("\n")}`,
+        contextText: `${context}\n${screenContext}`,
+        expectedOutputTokens: 1400,
+        imageCount: vision.attachments.length
+      }),
+      limits: {
+        dailyAllowance: siteSettings.tokenDailyAllowance,
+        monthlyAllowance: siteSettings.tokenMonthlyAllowance,
+        globalDailyBudget: siteSettings.globalDailyTokenBudget,
+        globalMonthlyBudget: siteSettings.globalMonthlyTokenBudget,
+        requestsPerMinute: siteSettings.requestsPerMinute
+      }
+    });
+
+    if (!tokenReservation.allowed) {
+      return NextResponse.json(formatTokenExhaustionResponse(tokenReservation), { status: 429 });
+    }
+
+    const releaseUsage = async () => {
+      await reconcileTokenUsage(supabase, {
+        requestId: tokenReservation.requestId,
+        status: "failed",
+        latencyMs: Date.now() - requestStartedAt,
+        errorClass: "chat_failed"
+      });
+    };
+
+    const rawWebSearchMode: WebSearchMode = normalizeWebSearchMode(
+      input?.webSearchMode ??
+        (userPrefs?.aiWebResearch === "off"
+          ? "off"
+          : userPrefs?.aiWebResearch === "when_requested"
+            ? "off"
+            : "auto")
+    );
+    const allowWebSearch = siteSettings.featureFlags.webSearch;
+    const allowDeepResearch = siteSettings.featureFlags.deepResearch && !siteSettings.researchModeLocked;
+    const effectiveWebMode: WebSearchMode = !allowWebSearch
+      ? "off"
+      : rawWebSearchMode === "deep" && !allowDeepResearch
+        ? "on"
+        : rawWebSearchMode === "auto" && learningModeId === "research"
+          ? "on"
+          : rawWebSearchMode;
+
+    const webSearchMode: WebSearchMode = effectiveWebMode;
     const researchPlan = planWebResearch(webSearchMode, message, {
       hasSourceContext: Boolean(context.trim())
     });
 
     let researchSummary = "";
-    let researchSources: WebCitation[] = [];
+    let researchSources: Array<WebCitation & { excerpt?: string }> = [];
     let researchMeta: ScholarMindMeta["research"] | undefined;
 
     if (researchPlan.search && researchPlan.depth === "deep") {
@@ -222,7 +262,8 @@ export async function POST(req: Request) {
           title: citation.title,
           url: citation.url,
           source: citation.source,
-          trustLabel: citation.trustLabel
+          trustLabel: citation.trustLabel,
+          excerpt: citation.excerpt
         }));
         researchMeta = {
           mode: webSearchMode,
@@ -230,6 +271,13 @@ export async function POST(req: Request) {
           queries: deep.queries,
           domains: deep.domains,
           conflicts: deep.tensions.length,
+          tensions: deep.tensions.slice(0, 4).map((t) => ({
+            topic: (t as { topic?: string; claim?: string }).topic ?? (t as { claim?: string }).claim,
+            a: (t as { quoteA?: string; a?: string }).quoteA ?? (t as { a?: string }).a,
+            b: (t as { quoteB?: string; b?: string }).quoteB ?? (t as { b?: string }).b,
+            sourceA: (t as { sourceA?: string }).sourceA,
+            sourceB: (t as { sourceB?: string }).sourceB
+          })),
           ...(deep.degraded ? { degraded: deep.degraded } : {})
         };
       } else if (deep.degraded) {
@@ -272,7 +320,7 @@ export async function POST(req: Request) {
     const meta: ScholarMindMeta = {
       ...buildMeta(
         resolved.modelId,
-        resolved.tier,
+        effectiveTier,
         choice,
         resolved.decision
           ? `Auto chose ${CHAT_MODELS[resolved.decision.tier].label}${
@@ -285,7 +333,16 @@ export async function POST(req: Request) {
     };
 
     const messages: ProviderMessage[] = [
-      { role: "system", content: buildChatSystemPrompt(context, screenContext, researchSummary, modeInstruction) },
+      {
+        role: "system",
+        content: buildChatSystemPrompt(
+          context,
+          screenContext,
+          researchSummary,
+          modeInstruction,
+          responseStyleInstruction
+        )
+      },
       ...history.map((item) => ({ role: item.role, content: item.content } satisfies ProviderMessage)),
       { role: "user", content: buildOpenRouterContent(message, vision.attachments) }
     ];
@@ -324,16 +381,15 @@ export async function POST(req: Request) {
       messages,
       models,
       apiKeys,
-      tier: resolved.tier,
+      tier: effectiveTier,
       temperature: 0.35,
       maxTokens: 1400,
-      includeReasoning: resolved.tier !== "vision" || hasImages,
+      includeReasoning: effectiveTier !== "vision" || hasImages,
       referer: getSiteUrl(),
-      // Interactive Flash/Study requests prefer the fastest provider route;
-      // Pro keeps headroom for reasoning.
-      sort: resolved.tier === "flash" ? "throughput" : undefined,
-      allowFallbacks: true,
+      sort: effectiveTier === "flash" ? "throughput" : undefined,
+      allowFallbacks: siteSettings.featureFlags.providerFailover,
       maxKeyAttempts: 3,
+      signal: req.signal,
       onFailure: (info) => {
         console.warn("openrouter_stream_failure", {
           correlationId,
@@ -396,6 +452,39 @@ export async function POST(req: Request) {
     }
 
     const encoder = new TextEncoder();
+    let streamedOutput = "";
+    let activeModel = firstEvent.model;
+    let fallbackUsed = Boolean(firstEvent.fallbackUsed);
+    let ttftMs: number | null = null;
+    let verifiedUsage: { inputTokens: number; outputTokens: number; totalTokens: number } | null = null;
+    let reconciled = false;
+
+    const finalizeUsage = async (status: "completed" | "cancelled" | "failed", errorClass?: string) => {
+      if (reconciled) return;
+      reconciled = true;
+      const est = estimateUsagePayload(
+        `${message}\n${context}\n${screenContext}\n${history.map((h) => h.content).join("\n")}`,
+        streamedOutput
+      );
+      const usage = verifiedUsage
+        ? { ...verifiedUsage, measurement: "verified" as const }
+        : est;
+      await reconcileTokenUsage(supabase, {
+        requestId: tokenReservation.requestId,
+        status,
+        inputTokens: status === "failed" ? 0 : usage.inputTokens,
+        outputTokens: status === "failed" ? 0 : usage.outputTokens,
+        totalTokens: status === "failed" ? 0 : usage.totalTokens,
+        measurement: usage.measurement,
+        model: activeModel,
+        provider: "openrouter",
+        tier: effectiveTier,
+        latencyMs: Date.now() - requestStartedAt,
+        ttftMs,
+        errorClass: errorClass ?? null,
+        fallbackUsed
+      });
+    };
 
     const body = new ReadableStream<Uint8Array>({
       async start(controller) {
@@ -405,24 +494,42 @@ export async function POST(req: Request) {
 
           for await (const event of iterator) {
             if (event.type === "model") {
+              activeModel = event.model;
+              fallbackUsed = Boolean(event.fallbackUsed);
               controller.enqueue(encoder.encode(sseFrame({}, { ...meta, model: event.model })));
               continue;
             }
 
+            if (event.type === "usage") {
+              verifiedUsage = {
+                inputTokens: event.inputTokens,
+                outputTokens: event.outputTokens,
+                totalTokens: event.totalTokens
+              };
+              continue;
+            }
+
             if (event.type === "error") {
-              // Tokens already reached the student, so surface this in-band
-              // rather than pretending the answer was complete.
               controller.enqueue(encoder.encode(sseFrame({ content: `\n\n_${event.message}_` })));
               continue;
             }
 
+            if (ttftMs === null && (event.content || event.reasoning)) {
+              ttftMs = Date.now() - requestStartedAt;
+            }
+            streamedOutput += event.content || "";
             controller.enqueue(
               encoder.encode(sseFrame({ content: event.content, reasoning: event.reasoning }))
             );
           }
 
+          await finalizeUsage(streamedOutput.trim() ? "completed" : "failed", streamedOutput.trim() ? undefined : "empty");
           controller.enqueue(encoder.encode("data: [DONE]\n\n"));
         } catch (error) {
+          await finalizeUsage(
+            req.signal.aborted || streamedOutput.trim() ? "cancelled" : "failed",
+            req.signal.aborted ? "aborted" : "stream_error"
+          );
           controller.enqueue(
             encoder.encode(
               sseFrame({ content: `\n\n_${normalizeErrorMessage(error, "The answer stopped early.")}_` })
@@ -434,6 +541,9 @@ export async function POST(req: Request) {
             controller.close();
           }
         }
+      },
+      async cancel() {
+        await finalizeUsage("cancelled", "aborted");
       }
     });
 
@@ -474,7 +584,7 @@ async function respondWithGeminiFallback({
   context: string;
   screenContext: string;
   history: Array<{ role: "user" | "assistant"; content: string }>;
-  vision: Awaited<ReturnType<typeof loadVisionAttachments>>;
+  vision: { attachments: Array<{ mimeType: string; data: string; name: string }> };
   releaseUsage: () => Promise<void>;
   priorFailure?: string;
 }) {

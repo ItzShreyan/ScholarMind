@@ -15,15 +15,19 @@ export const CHAT_BLOCK_LANGUAGE = {
   answer: "answer",
   practice: "practice",
   check: "check",
-  terms: "terms"
+  terms: "terms",
+  chart: "chart",
+  data_analysis: "data_analysis",
+  file_analysis: "file_analysis",
+  tool_result: "tool_result"
 } as const;
 
 const BLOCK_FORMAT = [
   "## Answer formatting",
-  "Write normal markdown. You may additionally use these five fenced blocks for study, maths and science explanations that genuinely benefit from structure.",
+  "Write normal markdown. You may additionally use these fenced blocks for study, maths, data, and science explanations that genuinely benefit from structure.",
   "",
   "Use them sparingly. Rules, in order of importance:",
-  "1. Blocks are for study, maths and science only. Never use a block for greetings, casual chat, or short factual replies.",
+  "1. Blocks are for study, maths, data, and science only. Never use a block for greetings, casual chat, or short factual replies.",
   "2. Never wrap a whole reply in a single block. Each reply is mostly prose, with at most two or three blocks inside it.",
   "3. At most ONE practice block per message, and when you use it you must NOT reveal the answer.",
   "4. Only use an answer block after the student has attempted the question or explicitly asked for the final answer.",
@@ -63,6 +67,24 @@ const BLOCK_FORMAT = [
   FENCE + "terms",
   "LCM | Lowest common multiple",
   "HCF | Highest common factor",
+  FENCE,
+  "",
+  `### ${FENCE}chart — structured JSON chart (quantitative data only)`,
+  "ONLY use when real numbers exist to compare. Never invent numbers or turn ordinary explanations into random graphs.",
+  FENCE + "chart",
+  `{"kind":"bar","title":"Comparison","unit":"%","data":[{"label":"A","value":40},{"label":"B","value":60}]}`,
+  FENCE,
+  "",
+  `### ${FENCE}data_analysis — structured JSON table + optional chart toggle`,
+  "Use when analysing tabular, spreadsheet, or experimental data so the student can switch between Chart and Table views.",
+  FENCE + "data_analysis",
+  `{"title":"Experiment summary","summary":"One-sentence finding","columns":["Trial","Result"],"rows":[["T1",12],["T2",18]],"chart":{"kind":"bar","data":[{"label":"T1","value":12},{"label":"T2","value":18}]},"observations":["T2 increased by 50%"],"methodology":"Direct comparison"}`,
+  FENCE,
+  "",
+  `### ${FENCE}file_analysis — structured JSON summary of an uploaded file or image`,
+  "Use when inspecting a specific uploaded source. Report status `\"failed\"` honestly if extraction failed; never claim to have read an unreadable file.",
+  FENCE + "file_analysis",
+  `{"fileName":"Biology.pdf","status":"ready","facts":["Covers mitosis stages"],"observations":["Page 3 compares mitosis and meiosis"]}`,
   FENCE
 ].join("\n");
 
@@ -102,12 +124,14 @@ export function buildChatSystemPrompt(
    * teaching rules so it refines them rather than contradicting them, and it
    * never replaces the evidence rules above.
    */
-  modeInstruction = ""
+  modeInstruction = "",
+  responseStyleInstruction = ""
 ): string {
   return [
     ...TEACHING_RULES,
     BLOCK_FORMAT,
     modeInstruction,
+    responseStyleInstruction,
     webResearch ? [...WEB_RESEARCH_RULES, webResearch].join("\n") : "",
     context ? `Uploaded source context:\n${context}` : "",
     screenContext ? `Current screen context:\n${screenContext}` : ""

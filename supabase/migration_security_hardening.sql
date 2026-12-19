@@ -4,6 +4,7 @@
 -- 1. Restrict study_site_events INSERT to authenticated users only.
 -- Previously allowed anon with `with check (true)`, enabling event spam.
 drop policy if exists "site events public insert" on public.study_site_events;
+drop policy if exists "site events authenticated insert" on public.study_site_events;
 create policy "site events authenticated insert"
 on public.study_site_events for insert
 to authenticated
@@ -12,6 +13,7 @@ with check (auth.uid() = user_id);
 -- 2. Restrict study_site_settings SELECT to authenticated users only.
 -- Previously allowed anon to read all settings including internal limits.
 drop policy if exists "site settings public read" on public.study_site_settings;
+drop policy if exists "site settings authenticated read" on public.study_site_settings;
 create policy "site settings authenticated read"
 on public.study_site_settings for select
 to authenticated

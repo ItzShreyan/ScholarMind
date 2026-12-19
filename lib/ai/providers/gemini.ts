@@ -33,11 +33,11 @@ export const geminiProvider: AIProvider = {
     const prompt = buildPrompt(input);
     const parts = input.imageAttachments?.length
       ? [
-          { text: prompt },
-          ...input.imageAttachments.map((image) => ({
-            inlineData: { mimeType: image.mimeType, data: image.data }
-          }))
-        ]
+        { text: prompt },
+        ...input.imageAttachments.map((image) => ({
+          inlineData: { mimeType: image.mimeType, data: image.data }
+        }))
+      ]
       : prompt;
 
     let lastStatus: number | undefined;
@@ -47,6 +47,7 @@ export const geminiProvider: AIProvider = {
       if (isCoolingDown("gemini", modelId)) continue;
 
       try {
+        const startedAt = Date.now();
         const model = client.getGenerativeModel({ model: modelId });
         const result = await model.generateContent(parts);
         const text = normalizeAIText(result.response.text());
@@ -56,7 +57,26 @@ export const geminiProvider: AIProvider = {
           continue;
         }
         recordProviderSuccess("gemini", modelId);
-        return { provider: "gemini", text };
+        const um = result.response.usageMetadata;
+        const hasVerifiedUsage =
+          um &&
+          typeof um.promptTokenCount === "number" &&
+          typeof um.candidatesTokenCount === "number";
+        return {
+          provider: "gemini",
+          text,
+          model: modelId,
+          latencyMs: Date.now() - startedAt,
+          usage: hasVerifiedUsage
+            ? {
+              inputTokens: um.promptTokenCount ?? 0,
+              outputTokens: um.candidatesTokenCount ?? 0,
+              totalTokens:
+                um.totalTokenCount ?? (um.promptTokenCount ?? 0) + (um.candidatesTokenCount ?? 0),
+              measurement: "verified" as const
+            }
+            : undefined
+        };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error ?? "Gemini failed");
         // The SDK surfaces status in the message string ("[503 Service Unavailable]"
