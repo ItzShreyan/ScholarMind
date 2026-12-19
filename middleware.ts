@@ -1,26 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient, type SetAllCookies } from "@supabase/ssr";
-import arcjet, { detectBot, shield, slidingWindow } from "@arcjet/next";
 import { assessRequest, mindSecurityCookie, securityHeaders, verifyChallengeCookie } from "@/lib/security/mind-security";
 
-const arcjetSecurity = process.env.ARCJET_KEY
-  ? arcjet({
-      key: process.env.ARCJET_KEY,
-      characteristics: ["ip.src"],
-      rules: [
-        shield({ mode: "LIVE" }),
-        detectBot({
-          mode: "LIVE",
-          allow: ["CATEGORY:SEARCH_ENGINE", "CATEGORY:MONITOR", "CATEGORY:PREVIEW"]
-        }),
-        slidingWindow({
-          mode: "LIVE",
-          interval: "1m",
-          max: 220
-        })
-      ]
-    })
-  : null;
+// NOTE: @arcjet/next bundles ~3 MB of Rust WebAssembly (@arcjet/analyze-wasm)
+// into Next.js Edge Middleware, which fails Netlify's Deno Edge Functions
+// bundler (___netlify-edge-handler-middleware, exit code 2). Edge middleware
+// relies on the zero-WASM, Web-Crypto Mind Security Engine instead.
 
 export async function middleware(req: NextRequest) {
   const pathname = req.nextUrl.pathname;
@@ -59,19 +44,6 @@ export async function middleware(req: NextRequest) {
           ...securityHeaders()
         }
       });
-    }
-
-    if (arcjetSecurity) {
-      const decision = await arcjetSecurity.protect(req);
-      if (decision.isDenied()) {
-        return new NextResponse("Blocked by Mind Security Engine.", {
-          status: 403,
-          headers: {
-            "Content-Type": "text/plain",
-            ...securityHeaders()
-          }
-        });
-      }
     }
   }
 
